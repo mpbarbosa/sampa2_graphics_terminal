@@ -7,6 +7,34 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.20.2] - 2026-12-12
 
+**A `help` command, and the enhance views work inside tmux.** `help` at the prompt prints a
+guide to everything sampa does that you can't see by typing. The `Ctrl+Shift+D` views, the
+man panel and the preview panel now read the right prompt and directory inside a tmux pane.
+
+The `help` command is a feature in a patch release. It merged to `main` minutes before this
+release was cut, and the version was chosen before it landed.
+
+### Features
+
+- **`help` prints a how-to-use guide.** sampa's helpers are keyboard-driven and never see
+  what you type, so `help` comes in two parts. `sampa2 help` prints a plain-text guide (80
+  columns at most) covering:
+  - every shortcut;
+  - the `Ctrl+Shift+D` view for each command;
+  - the man-panel cheat-sheets and mouse actions;
+  - opt-in AI and URL-preview setup, and shell integration;
+  - where the config lives and how to rebind.
+
+  Shortcuts come from the live keybindings, like the `Ctrl+Shift+?` overlay, so a rebind
+  shows up here too. The bash/zsh shell integration then defines a `help` function that
+  runs it. With arguments it stays bash's builtin (`help cd`); zsh has no builtin, so it
+  falls back to `man`. Each shell sampa spawns gets `SAMPA2_BIN`, so `help` reaches the
+  right binary even when `sampa2` isn't on `$PATH`. The README gains a "Getting help"
+  section, and the man page a COMMANDS entry.
+
+  An installed binary older than this release doesn't know `help` and opens a window
+  instead, so update the binary and the shell-integration script together.
+
 ### Fixed
 
 - **The enhance views work inside tmux.** Typing `du` in a tmux pane and pressing
@@ -32,6 +60,9 @@ All notable changes to this project are documented here. The format follows
   pane's prompt), refusing busy panes and the bare alternate screen, the `list-clients`
   parse, the `/proc/<pid>/stat` foreground-group field, and resolving the socket the way
   tmux does (`-S` over `-L`, clustered flags, `$TMUX_TMPDIR`).
+- Two tests check that the `help` guide lists every shortcut, view and bindable action and
+  stays within 80 columns, and that it follows rebinds and shows `(unbound)` for an empty
+  binding.
 
 ## [0.20.1] - 2026-11-14
 
