@@ -39,6 +39,58 @@ add-zsh-hook preexec __sampa_preexec
 # B: end of prompt / start of command input. Appended zero-width to the prompt.
 PROMPT="${PROMPT}%{"$'\e]133;B\e\\'"%}"
 
+# --- Tab completion of options for commands with no completion of their own ---------
+# Tab on a word starting with `-`, for a command zsh has no completion for, offers the
+# options its man page documents — with their descriptions — read by
+# `sampa2 --complete-options`. A command that has a completion of its own keeps it, and
+# when nothing is found zsh completes as it always would (files).
+#   SAMPA_COMPLETE_OPTIONS=0  turn this off (set it before this file is sourced)
+#   SAMPA_COMPLETE_HELP=1     with no man page, also read `<command> --help` (this RUNS the
+#                             command: a timeout and a denylist of destructive ones apply)
+# Idea from zsh-help-complete (https://github.com/tanaydin/zsh-help-complete, MIT).
+if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]]; then
+  typeset -gA __sampa_opt_cache   # command -> its options, once per shell
+
+  # Offer the current command's documented options; status 1 when it has none.
+  __sampa_complete_options() {
+    [[ $PREFIX == -* ]] || return 1
+    local cmd=${words[1]}
+    if (( ! ${+__sampa_opt_cache[$cmd]} )); then
+      __sampa_opt_cache[$cmd]=$(command "${SAMPA2_BIN:-sampa2}" --complete-options "$cmd" 2>/dev/null)
+    fi
+    local -a plain valued
+    local line name desc
+    for line in "${(@f)__sampa_opt_cache[$cmd]}"; do
+      [[ -n $line ]] || continue
+      name=${line%%$'\t'*} desc=${line#*$'\t'}
+      [[ -n $desc ]] && line="$name:$desc" || line=$name
+      # `--width=` takes its value after the `=`: no space after it.
+      if [[ $name == *= ]]; then valued+=("$line"); else plain+=("$line"); fi
+    done
+    (( $#plain + $#valued )) || return 1
+    _describe -t options option plain -- valued -S ''
+  }
+
+  # The -default- completer: options first, else whatever -default- was before.
+  __sampa_complete_default() {
+    __sampa_complete_options && return 0
+    "${__sampa_prev_default:-_default}" "$@"
+  }
+
+  # compdef exists only once compinit has run, which ~/.zshrc may do after sourcing this,
+  # so register at the first prompt that has it.
+  __sampa_register_completion() {
+    (( ${+functions[compdef]} )) || return 0
+    add-zsh-hook -d precmd __sampa_register_completion
+    local prev=${_comps[-default-]}
+    # Leave a -default- that something else installed alone.
+    [[ -z $prev || $prev == _default ]] || return 0
+    typeset -g __sampa_prev_default=${prev:-_default}
+    compdef __sampa_complete_default -default-
+  }
+  add-zsh-hook precmd __sampa_register_completion
+fi
+
 # `help`: Sampa's how-to-use guide (shortcuts from your live config). zsh has no `help`
 # builtin, so `help <topic>` falls back to its man page. `function` form so an existing
 # `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.

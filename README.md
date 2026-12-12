@@ -37,6 +37,9 @@ run, never on its own.
 - **Split panes:** `Ctrl+Shift+R` split into columns · `Ctrl+Shift+B` split into rows ·
   `Ctrl+Shift+O` cycle focus. Splits nest — subdivide a pane the other way for columns inside a
   row (or vice versa), to any depth — and dividers drag to re-proportion.
+- **Option completion for every command:** with the [shell integration](#shell-integration-optional)
+  on, `Tab` after `-` on a command your shell has no completion for offers the options its
+  man page documents, with their descriptions ([spec](docs/spec-option-completion.md)).
 - **Also:** command palette (`Ctrl+Shift+P`), live man-page panel (`Ctrl+Shift+M`, which
   shows a **`gh`, `cargo`, `npm`, `docker`, `kubectl`, `helm`, or `aws` command cheat-sheet** when
   the typed command is `gh`/`cargo`/`npm`/`docker`/`kubectl`/`helm`/`aws`),
@@ -108,6 +111,19 @@ Or source the packaged file (`.deb`/`.rpm` install it to `/usr/share/sampa/`), e
 `source /usr/share/sampa/sampa.zsh`. The hooks are gated to Sampa (`TERM_PROGRAM`), so the
 same rc line is a no-op in any other terminal. Everything still works without them — Sampa
 falls back to reading the command off the grid.
+
+The integration also adds **option completion for commands that have no completion of their
+own**: `Tab` on a word starting with `-` lists the options the command's man page documents,
+with descriptions (`--width=` completes without a trailing space). Commands your shell already
+completes keep their own completion; when nothing is found the shell completes files as usual.
+Two switches, set in your rc before the integration line:
+
+```bash
+export SAMPA_COMPLETE_OPTIONS=0   # turn option completion off
+export SAMPA_COMPLETE_HELP=1      # no man page? also read `<command> --help` (runs the command)
+```
+
+See [docs/spec-option-completion.md](docs/spec-option-completion.md).
 
 ## Docs
 
