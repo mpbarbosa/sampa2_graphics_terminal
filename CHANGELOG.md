@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.20.2] - 2026-12-12
+
+### Fixed
+
+- **The enhance views work inside tmux.** Typing `du` in a tmux pane and pressing
+  `Ctrl+Shift+D` used to open the `ps` view with *"Not available while a full-screen app
+  is running"*. tmux always runs on the alternate screen, and sampa read that as "no prompt
+  to read", so every view chosen from the typed command fell through. That covered `cd`,
+  `du`, `free`, `df`, `ping`, `uptime`, `netstat`/`ss` and `git`, as well as the man panel
+  and the preview panel. When a tmux client is in the foreground, sampa now asks its server
+  (`list-clients`, read-only, 400 ms backstop) where the current pane starts. It then reads
+  the command from that pane only, so a split-pane neighbour never leaks into it. A pane
+  running vim or in copy mode still has no prompt, as before.
+- **…and scan the pane's directory, not tmux's.** The directory came from the tmux
+  *client*, which is wherever tmux was started. `du` and the `cd` picker would have walked
+  `/tmp` while you sat in your repo. They now use the pane's `#{pane_current_path}`. A new
+  sampa split opened over tmux starts there too.
+
+  The `ps` decorator is still unavailable under tmux, since it needs scrollback that tmux
+  keeps to itself. Other multiplexers (screen, zellij) are not detected.
+
+### Testing
+
+- Six unit tests cover reading from the pane's left edge (column 0 would pick up the left
+  pane's prompt), refusing busy panes and the bare alternate screen, the `list-clients`
+  parse, the `/proc/<pid>/stat` foreground-group field, and resolving the socket the way
+  tmux does (`-S` over `-L`, clustered flags, `$TMUX_TMPDIR`).
+
 ## [0.20.1] - 2026-11-14
 
 ### Fixed
