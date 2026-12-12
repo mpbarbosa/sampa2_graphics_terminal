@@ -1,4 +1,5 @@
-# Sampa terminal — bash shell integration (OSC 7 cwd + OSC 133 semantic prompt).
+# Sampa terminal — bash shell integration (OSC 7 cwd + OSC 133 semantic prompt
+# + a `help` command that prints the how-to-use guide).
 #
 # Enable it from your ~/.bashrc, either by evaluating the binary's copy:
 #   eval "$(sampa2 --shell-integration bash)"
@@ -45,3 +46,14 @@ esac
 
 # B: end of prompt / start of command input.
 PS1="${PS1}\[\e]133;B\e\\\\\]"
+
+# `help`: Sampa's how-to-use guide (shortcuts from your live config). With arguments it
+# stays bash's own builtin, so `help cd` works as before. `function` form so an existing
+# `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.
+function help {
+  if (( $# )); then
+    builtin help "$@"
+  else
+    "${SAMPA2_BIN:-sampa2}" help
+  fi
+}

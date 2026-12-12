@@ -3544,6 +3544,17 @@ fn main() -> Result<()> {
         };
     }
 
+    // `sampa2 help` prints the how-to-use guide (shortcuts from the live config). Only as
+    // the first argument, so `sampa2 -e man help` still runs `man help`.
+    if args.get(1).map(String::as_str) == Some("help") {
+        use std::io::IsTerminal as _;
+        let path = config_path();
+        let config = path.as_deref().map(|p| (p, p.exists()));
+        let bold = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        print!("{}", usage_guide(&Keybindings::load(), config, bold));
+        return Ok(());
+    }
+
     // Full CLI (§12.2) via the shared, tested `sampa-cli` parser: -e/-- CMD…,
     // --working-directory/-w, --title/-T, --class, --config, --hold, --login/-l.
     let cli = sampa_cli::parse(&args[1..]);
@@ -3811,8 +3822,14 @@ fn spawn_session(
     }));
     let images = Arc::new(Mutex::new(ImageStore::default()));
     let (tx, rx) = channel();
+    // Tell the shell where this binary is, so the shell integration's `help` reaches
+    // `sampa2 help` even when sampa2 isn't on $PATH (a dev build, an AppImage).
+    let env = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| vec![("SAMPA2_BIN".to_string(), s.to_string())]))
+        .unwrap_or_default();
     let pty = Arc::new(Mutex::new(spawn(
-        SpawnConfig { shell, args, cwd, cols, rows, env: vec![] },
+        SpawnConfig { shell, args, cwd, cols, rows, env },
         tx,
     )?));
     thread::spawn({
@@ -5111,11 +5128,19 @@ impl Keybindings {
     /// a rebind shows immediately: the §3a actions in order, then the §3b fixed rows
     /// (Paste from its live binding; scroll/Esc are literals). Empty chords are skipped.
     fn help_rows(&self) -> Vec<(String, String)> {
+        self.shortcut_rows("This help", "Close this help, an overlay, or a panel")
+    }
+
+    /// The shortcut rows shared by the overlay and `sampa2 help`, which differ only in how
+    /// they name the `help` action and the Esc row (the overlay *is* "this help"; the
+    /// printed guide isn't).
+    fn shortcut_rows(&self, help_label: &str, esc_label: &str) -> Vec<(String, String)> {
         let mut rows: Vec<(String, String)> = ACTIONS
             .iter()
             .filter(|(a, _, _, _)| *a != Action::Paste)
             .filter_map(|(a, _, label, _)| {
                 let c = self.chord_str(*a);
+                let label = if *a == Action::Help { help_label } else { label };
                 (!c.is_empty()).then(|| (prettify_chord(c), label.to_string()))
             })
             .collect();
@@ -5125,9 +5150,138 @@ impl Keybindings {
         }
         rows.push(("Shift+PageUp".to_string(), "Scroll history up".to_string()));
         rows.push(("Shift+PageDown".to_string(), "Scroll history down".to_string()));
-        rows.push(("Esc".to_string(), "Close this help, an overlay, or a panel".to_string()));
+        rows.push(("Esc".to_string(), esc_label.to_string()));
         rows
     }
+}
+
+/// The commands `Action::EnhancePs` routes to a dedicated view (everything else gets the ps
+/// decorator), in the order the guide lists them. Kept beside [`enhance_view_for`] by a test.
+const ENHANCE_COMMANDS: &[&str] = &["cd", "du", "free", "df", "ping", "uptime", "netstat", "ss", "git"];
+
+/// `sampa2 help` — a plain-text guide to using the terminal, printed to stdout. Like the
+/// overlay, every shortcut it names comes from the live keybindings (defaults + config), so a
+/// rebind shows up here too. `config` is the config file's path and whether it exists yet;
+/// `bold` styles the section headings (only when writing to a terminal).
+fn usage_guide(keys: &Keybindings, config: Option<(&std::path::Path, bool)>, bold: bool) -> String {
+    use std::fmt::Write as _;
+    let chord = |a: Action| match keys.chord_str(a) {
+        "" => "(unbound)".to_string(),
+        c => prettify_chord(c),
+    };
+    let head = |s: &str| if bold { format!("\x1b[1m{s}\x1b[0m") } else { s.to_string() };
+    let table = |out: &mut String, rows: &[(String, String)]| {
+        let w = rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+        for (k, v) in rows {
+            let pad = w - k.chars().count();
+            let _ = writeln!(out, "  {k}{}  {v}", " ".repeat(pad));
+        }
+    };
+    let mut out = String::new();
+
+    let _ = writeln!(out, "{}", head(&format!("Sampa terminal {} — how to use it", env!("CARGO_PKG_VERSION"))));
+    out.push('\n');
+    out.push_str(
+        "  Sampa is a regular terminal running your shell, plus keyboard-driven\n  \
+         helpers. Most helpers act on the command you have typed at the prompt:\n  \
+         type it (don't press Enter), then press the helper's shortcut. Helpers\n  \
+         are read-only — anything that builds a command types it at your prompt\n  \
+         for you to run; nothing runs on its own.\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("KEYBOARD SHORTCUTS"));
+    table(&mut out, &keys.shortcut_rows("Show the shortcut overlay", "Close an overlay or panel"));
+    out.push('\n');
+
+    let _ = writeln!(out, "{}", head(&format!("ENHANCE VIEWS — {} on the typed command", chord(Action::EnhancePs))));
+    let mut views: Vec<(String, String)> = ENHANCE_COMMANDS
+        .iter()
+        .filter_map(|c| enhance_view_for(c).map(|v| (c.to_string(), v.to_string())))
+        .collect();
+    views.push(("anything else".into(), "ps decorator (sorting, bars, inspector)".into()));
+    table(&mut out, &views);
+    let _ = writeln!(
+        out,
+        "  In the du view, t toggles treemap/rings.\n  {} colours ps output in place.\n",
+        chord(Action::EnhancePsInplace)
+    );
+
+    let _ = writeln!(out, "{}", head(&format!("MAN PANEL — {}", chord(Action::ToggleMan))));
+    out.push_str(
+        "  Shows the man page of the typed command. For gh, cargo, npm, docker, kubectl,\n  \
+         helm and aws it shows a cheat-sheet of subcommands instead; type a subcommand\n  \
+         (e.g. \"gh repo\") to drill in.\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("MOUSE"));
+    table(
+        &mut out,
+        &[
+            ("Drag".into(), "Select text (double-click: word, triple-click: line, Alt: block)".into()),
+            ("Middle-click".into(), "Paste the last selection".into()),
+            ("Ctrl+click".into(), "Open a link (asks first)".into()),
+            ("Wheel".into(), "Scroll history (Shift+wheel when an app captures the mouse)".into()),
+            ("Tab bar".into(), "Click to switch, drag to reorder, + for a new tab".into()),
+            ("Pane divider".into(), "Drag to resize split panes".into()),
+        ],
+    );
+    out.push('\n');
+
+    let _ = writeln!(out, "{}", head("OPT-IN FEATURES (off by default, they use the network)"));
+    let _ = writeln!(
+        out,
+        "  AI ({}, {}, {}): set [ai] enabled = true in the\n  \
+         config and export ANTHROPIC_API_KEY in your shell, then relaunch Sampa.",
+        chord(Action::Ai),
+        chord(Action::Explain),
+        chord(Action::AnalyzeWindow)
+    );
+    let _ = writeln!(
+        out,
+        "  URL preview ({}): set [url_preview] enabled = true in the config.\n",
+        chord(Action::PreviewUrl)
+    );
+
+    let _ = writeln!(out, "{}", head("SHELL INTEGRATION (recommended)"));
+    out.push_str(
+        "  Add one line to your shell rc so the helpers see exactly what you typed:\n    \
+         eval \"$(sampa2 --shell-integration zsh)\"    # ~/.zshrc\n    \
+         eval \"$(sampa2 --shell-integration bash)\"   # ~/.bashrc\n  \
+         It also defines `help` in the shell to print this guide (in bash,\n  \
+         `help <builtin>` still shows bash's own help).\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("CONFIGURATION"));
+    match config {
+        Some((path, exists)) => {
+            let note = if exists { "" } else { " (not created yet)" };
+            let _ = writeln!(out, "  File: {}{note}", path.display());
+        }
+        None => out.push_str("  File: ~/.config/sampa2/config.toml\n"),
+    }
+    out.push_str("  Changes apply live, without a restart. To rebind a shortcut:\n    [keybindings]\n");
+    let _ = writeln!(out, "    help = \"Ctrl+Shift+H\"");
+    // The bindable config keys, wrapped to the guide's ~80-column width.
+    let mut line = String::from("  Actions you can bind:");
+    for (i, (_, key, _, _)) in ACTIONS.iter().enumerate() {
+        let word = format!(" {key}{}", if i + 1 == ACTIONS.len() { "." } else { "," });
+        if line.len() + word.len() > 80 {
+            let _ = writeln!(out, "{line}");
+            line = String::from("   ");
+        }
+        line.push_str(&word);
+    }
+    let _ = writeln!(out, "{line}\n");
+
+    let _ = writeln!(out, "{}", head("MORE"));
+    table(
+        &mut out,
+        &[
+            ("sampa2 --help".into(), "Command-line options".into()),
+            ("sampa2 help".into(), "This guide".into()),
+        ],
+    );
+    out
 }
 
 /// Read `[keybindings]` `key = "chord"` entries from the config file (a tiny hand
@@ -13964,7 +14118,7 @@ mod tests {
         );
         // Every command the EnhancePs match arm names has an entry here, so the two
         // tables can't drift apart silently.
-        for cmd in ["cd", "du", "free", "df", "ping", "uptime", "netstat", "ss", "git"] {
+        for cmd in ENHANCE_COMMANDS {
             assert!(enhance_view_for(cmd).is_some(), "{cmd} has no view name");
         }
     }
@@ -14354,6 +14508,43 @@ mod tests {
         assert_eq!(by_label("Paste").as_deref(), Some("Ctrl+Shift+V")); // fixed row present
         assert_eq!(by_label("Close this help, an overlay, or a panel").as_deref(), Some("Esc"));
         assert!(rows.iter().all(|(c, _)| !c.is_empty())); // spec §5
+    }
+
+    // `sampa2 help`: every shortcut the overlay lists is in the printed guide too, with the
+    // guide's own wording for the help/Esc rows, plus the enhance-view table and config path.
+    #[test]
+    fn usage_guide_lists_shortcuts_views_and_config() {
+        let keys = default_keys();
+        let path = std::path::Path::new("/home/u/.config/sampa2/config.toml");
+        let g = usage_guide(&keys, Some((path, false)), false);
+        for (chord, label) in keys.shortcut_rows("Show the shortcut overlay", "Close an overlay or panel") {
+            assert!(g.contains(&chord) && g.contains(&label), "guide misses {chord} {label}");
+        }
+        assert!(g.contains("Show the shortcut overlay"));
+        assert!(!g.contains("This help"));
+        for cmd in ENHANCE_COMMANDS {
+            assert!(g.contains(enhance_view_for(cmd).unwrap()), "guide misses the {cmd} view");
+        }
+        assert!(g.contains("ENHANCE VIEWS — Ctrl+Shift+D"));
+        assert!(g.contains("/home/u/.config/sampa2/config.toml (not created yet)"));
+        for (_, key, _, _) in ACTIONS {
+            assert!(g.contains(key), "guide misses bindable action {key}");
+        }
+        assert!(!g.contains('\x1b')); // plain when not styled
+        assert!(g.lines().all(|l| l.chars().count() <= 80), "a guide line is too wide");
+        assert!(usage_guide(&keys, None, true).contains("\x1b[1mKEYBOARD SHORTCUTS\x1b[0m"));
+    }
+
+    // A rebind shows in the guide (it reads the live keybindings, not the defaults), and an
+    // unbound action reads as "(unbound)" rather than a blank.
+    #[test]
+    fn usage_guide_follows_rebinds() {
+        let mut ov = std::collections::HashMap::new();
+        ov.insert("enhance_ps".to_string(), "Ctrl+Shift+K".to_string());
+        ov.insert("ai".to_string(), String::new());
+        let g = usage_guide(&Keybindings::from_overrides(&ov), None, false);
+        assert!(g.contains("ENHANCE VIEWS — Ctrl+Shift+K"));
+        assert!(g.contains("AI ((unbound),"));
     }
 
     #[test]
