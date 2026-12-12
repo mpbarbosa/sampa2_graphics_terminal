@@ -3,6 +3,8 @@
 sampa2 \- native GPU terminal emulator
 .SH SYNOPSIS
 .B sampa2
+.br
+.B sampa2 help
 .SH DESCRIPTION
 .B sampa2
 is a Rust\-only graphical terminal for Linux, rendered with winit + wgpu +
@@ -11,6 +13,14 @@ binary with no webview runtime.
 .PP
 It adds an in\-app command palette, a live man\-page panel, a safe
 preview\-as\-you\-type pane, and an opt\-in Claude command suggester.
+.SH COMMANDS
+.TP
+.B sampa2 help
+Print a guide to using the terminal: every keyboard shortcut (read from your
+live config, so rebinds show), the enhance views, mouse actions, opt\-in
+features, shell integration and configuration. With the shell integration
+enabled, typing \fBhelp\fR at the prompt prints the same guide (in bash,
+\fBhelp\fR \fIbuiltin\fR still shows bash's own help).
 .SH KEY BINDINGS
 Defaults (all overridable in the config's \fB[keybindings]\fR table):
 .TP
@@ -43,5 +53,9 @@ Per\-user configuration (font, colors, keybindings, features, \fB[ai]\fR).
 .TP
 .B ANTHROPIC_API_KEY
 Read at launch for the opt\-in command suggester; never stored by the app.
+.TP
+.B SAMPA2_BIN
+Set by sampa2 in each shell it starts: the path of the running binary, used by
+the shell integration's \fBhelp\fR command.
 .SH SEE ALSO
 Project: https://github.com/mpbarbosa/sampa2_graphics_terminal
