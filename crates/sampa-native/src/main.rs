@@ -3507,6 +3507,21 @@ fn shell_integration(shell: &str) -> Option<&'static str> {
     }
 }
 
+/// The lines a new window shows above its shell's first prompt: where to find the
+/// command-line options and the how-to-use guide (the same two commands the guide's MORE
+/// section ends with). Raw VT bytes for the grid, so lines end in `\r\n` — there is no
+/// tty to translate `\n` — and a blank line separates them from the prompt.
+fn startup_hint() -> String {
+    let rows = [("sampa2 --help", "Command-line options"), ("sampa2 help", "How to use this terminal")];
+    let w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (k, v) in rows {
+        out.push_str(&format!("  {k:<w$}  {v}\r\n"));
+    }
+    out.push_str("\r\n");
+    out
+}
+
 /// Environment the terminal adds for its shell (beyond pty-core's TERM/TERM_PROGRAM):
 /// `SAMPA2_BIN`, this binary's path, so the shell integration's `help` and option
 /// completion (`$SAMPA2_BIN help`, `$SAMPA2_BIN --complete-options`) work without `sampa2`
@@ -3598,11 +3613,11 @@ fn main() -> Result<()> {
     let cwd = cli.working_directory.clone();
     let hold = cli.hold;
     // Run the given command instead of the shell; else $SHELL, with `-l` for --login.
-    let (shell, shell_args) = match cli.exec.clone() {
-        Some(mut c) if !c.is_empty() => (c.remove(0), c),
+    let (shell, shell_args, hint) = match cli.exec.clone() {
+        Some(mut c) if !c.is_empty() => (c.remove(0), c, false),
         _ => {
             let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-            (sh, if cli.login { vec!["-l".to_string()] } else { vec![] })
+            (sh, if cli.login { vec!["-l".to_string()] } else { vec![] }, true)
         }
     };
 
@@ -3619,8 +3634,9 @@ fn main() -> Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
 
-    // The first tab, from the CLI shell/args/cwd. Its pump thread starts inside.
-    let session = spawn_session(0, &proxy, cols, rows, &cfg, shell, shell_args, cwd)?;
+    // The first tab, from the CLI shell/args/cwd. Its pump thread starts inside. A shell
+    // (not an `-e` command) opens under the startup hint.
+    let session = spawn_session(0, &proxy, cols, rows, &cfg, shell, shell_args, cwd, hint)?;
     let state = Arc::clone(&session.state);
     let pty = Arc::clone(&session.pty);
     let images = Arc::clone(&session.images);
@@ -3801,7 +3817,8 @@ fn main() -> Result<()> {
 }
 
 /// Create a tab: channels, VT state (with config palette + scrollback), PTY, image
-/// layer, and a per-session reader→VT pump thread. Returns the `Session` handle.
+/// layer, and a per-session reader→VT pump thread. Returns the `Session` handle. With
+/// `hint`, the grid starts with [`startup_hint`] above where the shell's first prompt lands.
 #[allow(clippy::too_many_arguments)]
 fn spawn_session(
     id: u64,
@@ -3812,6 +3829,7 @@ fn spawn_session(
     shell: String,
     args: Vec<String>,
     cwd: Option<String>,
+    hint: bool,
 ) -> Result<Session> {
     let (app_tx, app_rx) = channel();
     let (reply_tx, reply_rx) = channel::<Reply>();
@@ -3828,6 +3846,11 @@ fn spawn_session(
         EventProxy { reply_tx, app_tx },
     );
     parser.advance(&mut term, &color_setup(&cfg.colors));
+    if hint {
+        // Written straight into the grid before the PTY exists, so it always precedes the
+        // shell's output; it scrolls away like any other line.
+        parser.advance(&mut term, startup_hint().as_bytes());
+    }
     let state = Arc::new(Mutex::new(TermState {
         parser,
         term,
@@ -7109,7 +7132,7 @@ impl App {
     fn new_tab(&mut self) {
         let cfg = load_config();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-        match spawn_session(self.next_id, &self.proxy, self.cols, self.rows, &cfg, shell, vec![], None) {
+        match spawn_session(self.next_id, &self.proxy, self.cols, self.rows, &cfg, shell, vec![], None, false) {
             Ok(session) => {
                 self.next_id += 1;
                 self.sessions.push(session);
@@ -7132,7 +7155,7 @@ impl App {
         let cfg = load_config();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         let cwd = self.session_cwd();
-        match spawn_session(self.next_id, &self.proxy, self.cols.max(1), self.rows.max(1), &cfg, shell, vec![], cwd) {
+        match spawn_session(self.next_id, &self.proxy, self.cols.max(1), self.rows.max(1), &cfg, shell, vec![], cwd, false) {
             Ok(session) => {
                 self.next_id += 1;
                 self.sessions.push(session);
@@ -14739,6 +14762,23 @@ mod tests {
         let g = usage_guide(&Keybindings::from_overrides(&ov), None, false);
         assert!(g.contains("ENHANCE VIEWS — Ctrl+Shift+K"));
         assert!(g.contains("AI ((unbound),"));
+    }
+
+    // The startup hint lands at the top of a fresh grid as two aligned rows, and leaves the
+    // cursor at column 0 after a blank line — where the shell's first prompt then prints.
+    // Its `\r\n` matters: a bare `\n` in the grid moves down without returning to column 0.
+    #[test]
+    fn startup_hint_fills_the_top_rows_and_leaves_the_prompt_below() {
+        let (mut g, _rx) = test_term_state();
+        g.parser.advance(&mut g.term, startup_hint().as_bytes());
+        let row = |l: i32| -> String {
+            (0..80).map(|c| g.term.grid()[Line(l)][Column(c)].c).collect::<String>().trim_end().to_string()
+        };
+        assert_eq!(row(0), "  sampa2 --help  Command-line options");
+        assert_eq!(row(1), "  sampa2 help    How to use this terminal");
+        assert_eq!(row(2), "");
+        let cur = g.term.renderable_content().cursor.point;
+        assert_eq!((cur.line, cur.column), (Line(3), Column(0)));
     }
 
     #[test]
