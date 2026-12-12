@@ -54,6 +54,10 @@ show — plus the enhance views, mouse actions, opt-in features and configuratio
 the window, `Ctrl+Shift+?` shows the shortcut overlay. In bash, `help <builtin>` still
 shows bash's own help.
 
+`sampa2 help credits` (or `help credits`) lists the third-party software Sampa is built
+on — wgpu, winit, alacritty_terminal, cosmic-text and the rest — with each project's
+licence and home page.
+
 A new window opens with both commands, `sampa2 --help` and `sampa2 help`, listed above the
 first prompt. A window started with `-e CMD`, a new tab and a split pane open without it.
 

@@ -91,11 +91,14 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]]; then
   add-zsh-hook precmd __sampa_register_completion
 fi
 
-# `help`: Sampa's how-to-use guide (shortcuts from your live config). zsh has no `help`
-# builtin, so `help <topic>` falls back to its man page. `function` form so an existing
-# `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.
+# `help`: Sampa's how-to-use guide (shortcuts from your live config); `help credits`: the
+# third-party software Sampa is built on. zsh has no `help` builtin, so any other
+# `help <topic>` falls back to its man page. `function` form so an existing `help` alias
+# can't break the definition. SAMPA2_BIN is exported by Sampa itself.
 function help {
-  if (( $# )); then
+  if [[ $# -eq 1 && $1 == credits ]]; then
+    "${SAMPA2_BIN:-sampa2}" help credits
+  elif (( $# )); then
     man "$@"
   else
     "${SAMPA2_BIN:-sampa2}" help

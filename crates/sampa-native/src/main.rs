@@ -20,6 +20,7 @@
 //! fallback Tab completion — complete_options.rs).
 
 mod complete_options;
+mod credits;
 mod smoke;
 
 use std::collections::HashMap;
@@ -3580,14 +3581,24 @@ fn main() -> Result<()> {
         };
     }
 
-    // `sampa2 help` prints the how-to-use guide (shortcuts from the live config). Only as
-    // the first argument, so `sampa2 -e man help` still runs `man help`.
+    // `sampa2 help` prints the how-to-use guide (shortcuts from the live config), and
+    // `sampa2 help credits` the third-party software Sampa is built on. Only as the first
+    // argument, so `sampa2 -e man help` still runs `man help`.
     if args.get(1).map(String::as_str) == Some("help") {
         use std::io::IsTerminal as _;
-        let path = config_path();
-        let config = path.as_deref().map(|p| (p, p.exists()));
         let bold = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-        print!("{}", usage_guide(&Keybindings::load(), config, bold));
+        match args.get(2).map(String::as_str) {
+            None => {
+                let path = config_path();
+                let config = path.as_deref().map(|p| (p, p.exists()));
+                print!("{}", usage_guide(&Keybindings::load(), config, bold));
+            }
+            Some("credits") => print!("{}", credits::credits(bold)),
+            Some(topic) => {
+                eprintln!("sampa2: no help topic {topic:?} (try: sampa2 help, sampa2 help credits)");
+                std::process::exit(2);
+            }
+        }
         return Ok(());
     }
 
@@ -5319,6 +5330,7 @@ fn usage_guide(keys: &Keybindings, config: Option<(&std::path::Path, bool)>, bol
         &[
             ("sampa2 --help".into(), "Command-line options".into()),
             ("sampa2 help".into(), "This guide".into()),
+            ("sampa2 help credits".into(), "Third-party software Sampa is built on".into()),
         ],
     );
     out
