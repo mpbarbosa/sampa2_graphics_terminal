@@ -15,8 +15,11 @@
 //!
 //! Modes: `sampa` (window), `sampa --smoke` (headless wiring check),
 //! `sampa --capture <png>` (offscreen render of a color demo — CI screenshot / proof),
-//! `sampa --bench [MiB]` (headless VT ingest throughput benchmark — docs/perf.md).
+//! `sampa --bench [MiB]` (headless VT ingest throughput benchmark — docs/perf.md),
+//! `sampa --complete-options <cmd>` (a command's options, for the shell integration's
+//! fallback Tab completion — complete_options.rs).
 
+mod complete_options;
 mod smoke;
 
 use std::collections::HashMap;
@@ -3504,6 +3507,18 @@ fn shell_integration(shell: &str) -> Option<&'static str> {
     }
 }
 
+/// Environment the terminal adds for its shell (beyond pty-core's TERM/TERM_PROGRAM):
+/// `SAMPA_BIN`, this binary's path, so the shell integration can run
+/// `$SAMPA_BIN --complete-options` without `sampa2` being on `$PATH`. Inside an AppImage
+/// it is the AppImage itself (`$APPIMAGE`), not the mount-relative inner binary.
+fn shell_env() -> Vec<(String, String)> {
+    let bin = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()));
+    bin.map(|b| vec![("SAMPA_BIN".to_string(), b)]).unwrap_or_default()
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--smoke") {
@@ -3521,6 +3536,11 @@ fn main() -> Result<()> {
         let baseline = flag_val("--baseline").and_then(|s| s.parse::<f64>().ok());
         let out = flag_val("--out");
         return bench(mb, baseline, out.as_deref().map(std::path::Path::new));
+    }
+    // List a command's options (from its man page) for the shell integration's fallback
+    // completer — Tab after `-` on a command the shell has no completion for.
+    if let Some(i) = args.iter().position(|a| a == "--complete-options") {
+        std::process::exit(complete_options::run(&args[i + 1..]));
     }
     // Print the opt-in shell-integration snippet (OSC 7 cwd + OSC 133 prompt marks) for
     // `eval "$(sampa2 --shell-integration zsh)"`, so the man/preview/palette get exact
@@ -3812,7 +3832,7 @@ fn spawn_session(
     let images = Arc::new(Mutex::new(ImageStore::default()));
     let (tx, rx) = channel();
     let pty = Arc::new(Mutex::new(spawn(
-        SpawnConfig { shell, args, cwd, cols, rows, env: vec![] },
+        SpawnConfig { shell, args, cwd, cols, rows, env: shell_env() },
         tx,
     )?));
     thread::spawn({
@@ -15986,6 +16006,24 @@ zsh (1)              - the Z shell
         }
         // Unknown shells have no snippet (the CLI reports it and exits non-zero).
         assert!(shell_integration("fish").is_none());
+    }
+
+    #[test]
+    fn shell_integration_ships_the_option_completion_fallback() {
+        for (shell, registers) in [
+            ("zsh", "compdef __sampa_complete_default -default-"),
+            ("bash", "complete -D -F __sampa_complete_default"),
+        ] {
+            let s = shell_integration(shell).expect("known shell");
+            // It asks this binary (found via SAMPA_BIN, which the terminal exports) and
+            // installs itself only as the default — never over a command's own completion.
+            assert!(s.contains("--complete-options"), "{shell} must call --complete-options");
+            assert!(s.contains("${SAMPA_BIN:-sampa2}"), "{shell} must find the binary via SAMPA_BIN");
+            assert!(s.contains(registers), "{shell} must register as the default completion");
+            assert!(s.contains("SAMPA_COMPLETE_OPTIONS:-1"), "{shell} must honour the opt-out");
+        }
+        // The terminal tells its shell where this binary is.
+        assert!(shell_env().iter().any(|(k, v)| k == "SAMPA_BIN" && !v.is_empty()));
     }
 
     #[test]
