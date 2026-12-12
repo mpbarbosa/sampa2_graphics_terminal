@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.22.0] - 2026-12-12
+
+**A new window points you at the help.** Sampa now opens with `sampa2 --help` and
+`sampa2 help` listed above the first prompt, so the command-line options and the
+how-to-use guide are one command away from the start.
+
+### Features
+
+- **A startup hint above the first prompt.** A new window running your shell opens with two
+  lines: `sampa2 --help` for the command-line options and `sampa2 help` for the guide to
+  shortcuts, views and settings. They scroll away like any other output. New tabs, split
+  panes and windows started with `-e CMD` open without them.
+
+### Testing
+
+- The hint is checked to fill the top two rows and leave the cursor at column 0 below a
+  blank line, where the shell's first prompt prints. Mutation-tested: with `\n` in place of
+  `\r\n`, the test goes red.
+
 ## [0.21.0] - 2026-12-12
 
 **`Tab` after `-` lists a command's options, for commands your shell can't complete.** With
