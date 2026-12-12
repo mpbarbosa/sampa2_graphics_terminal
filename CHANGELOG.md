@@ -5,6 +5,54 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.21.0] - 2026-12-12
+
+**`Tab` after `-` lists a command's options, for commands your shell can't complete.** With
+the shell integration on, `Tab` on a word starting with `-`, for a command zsh or bash has no
+completion for, offers the options that command's man page documents. Commands that already
+have a completion keep it.
+
+**`help` says how to use the terminal.** `sampa2 help`, or `help` at the prompt with the shell
+integration on, prints a guide to every shortcut, view and setting, read from your own
+keybindings. The command shipped in 0.20.2 without a mention in its notes; this is its
+announcement.
+
+### Features
+
+- **Option completion for commands with no completion of their own.** zsh shows each
+  option's description beside it; bash lists the names. `--width=COLS` completes as
+  `--width=` with no trailing space, `--color[=WHEN]` as `--color`, and `--[no-]color` as
+  both. When nothing is found the shell completes files as before. It slots in as zsh's
+  `-default-` completer and bash's default completion. With bash-completion, the loader
+  still runs first, and a command it finds nothing for gets the options ahead of its
+  generic file completion. Either way it registers at the first prompt, so it doesn't
+  matter where `compinit` or bash-completion sits in your rc file. The idea comes from
+  [zsh-help-complete](https://github.com/tanaydin/zsh-help-complete).
+
+  Only `man` runs by default. `SAMPA_COMPLETE_HELP=1` also reads `<command> --help` when
+  there's no man page. That runs the command, so it is opt-in: never for a path or a
+  destructive command (`rm`, `dd`, `mkfs*`, `kill`, `reboot`, …), with stdin closed and a
+  3-second limit. `SAMPA_COMPLETE_OPTIONS=0` turns the feature off.
+- **`sampa2 help`**, and a `help` function in the bash/zsh shell integration, print a guide
+  built from the live keybindings: every shortcut, the `Ctrl+Shift+D` view each command
+  opens, the man-panel cheat-sheets, mouse actions, how to switch on AI and URL preview,
+  shell integration, and where the config lives and how to rebind. A rebind shows up in the
+  guide as it does in the `Ctrl+Shift+?` overlay. In bash, `help cd` still shows bash's own
+  help; zsh has no `help` builtin, so `help <topic>` opens the man page.
+- **`SAMPA2_BIN`.** Each shell Sampa starts gets the path of the running binary, so `help`
+  and option completion find the right `sampa2` even when it isn't on `$PATH`. Run as an
+  AppImage, it is the AppImage itself rather than its temporary inner binary.
+
+### Testing
+
+- Option completion: 16 new tests. The parser is checked against layouts taken from real
+  grep, uutils `ls`, find, jq and zstd man pages and from GNU, argparse and clap `--help`
+  output. Five guards are mutation-tested (each deleted, its named test goes red): the
+  `--help` denylist, skipping wrapped paragraph text, the prose filter, the man-page column
+  split and the timeout kill.
+- `help`: the guide is checked to list every shortcut, enhance view and bindable action, to
+  follow a rebind, to show `(unbound)` for an empty binding, and to stay within 80 columns.
+
 ## [0.20.2] - 2026-12-12
 
 ### Fixed
