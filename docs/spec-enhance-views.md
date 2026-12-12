@@ -32,6 +32,15 @@ focus to the terminal.
   inspector → `kill <pid>`) **compose it at the prompt and never press Enter** — you review
   and run it yourself. The `free` gauge has no command to compose, so it's purely
   informational. This is the same boundary the command palette and AI overlays honour.
+- **Inside tmux.** tmux runs on the alternate screen, which otherwise reads as "a full-screen
+  app owns the screen, no prompt to read". When the pty's foreground process is a tmux
+  client, sampa asks that client's server (`list-clients`, read-only, 400 ms backstop) for
+  the current pane's left edge, directory and state. The typed command is read from the
+  cursor row starting at the pane's left edge, so a split pane's neighbour never leaks into
+  it. Every cwd-aware view (`du`, `cd`, the preview panel) uses the pane's directory instead
+  of wherever tmux was started. A pane running its own full-screen app (vim), or in copy
+  mode, has no prompt, exactly as without tmux. The `ps` decorator still needs sampa's own
+  scrollback, which tmux keeps to itself, so it stays unavailable there.
 - **Fail-safe.** A malformed or missing target (no `ps aux` in the buffer, an unreadable
   directory, a `du` with nothing readable under it) shows a one-line message, never garbage.
 - **The preview panel points here.** `du` (and the other commands in the table) are off

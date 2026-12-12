@@ -3508,15 +3508,16 @@ fn shell_integration(shell: &str) -> Option<&'static str> {
 }
 
 /// Environment the terminal adds for its shell (beyond pty-core's TERM/TERM_PROGRAM):
-/// `SAMPA_BIN`, this binary's path, so the shell integration can run
-/// `$SAMPA_BIN --complete-options` without `sampa2` being on `$PATH`. Inside an AppImage
-/// it is the AppImage itself (`$APPIMAGE`), not the mount-relative inner binary.
+/// `SAMPA2_BIN`, this binary's path, so the shell integration's `help` and option
+/// completion (`$SAMPA2_BIN help`, `$SAMPA2_BIN --complete-options`) work without `sampa2`
+/// being on `$PATH` (a dev build, an AppImage). Inside an AppImage it is the AppImage itself
+/// (`$APPIMAGE`), not the mount-relative inner binary.
 fn shell_env() -> Vec<(String, String)> {
     let bin = std::env::var("APPIMAGE")
         .ok()
         .filter(|p| !p.is_empty())
         .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()));
-    bin.map(|b| vec![("SAMPA_BIN".to_string(), b)]).unwrap_or_default()
+    bin.map(|b| vec![("SAMPA2_BIN".to_string(), b)]).unwrap_or_default()
 }
 
 fn main() -> Result<()> {
@@ -3562,6 +3563,17 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
         };
+    }
+
+    // `sampa2 help` prints the how-to-use guide (shortcuts from the live config). Only as
+    // the first argument, so `sampa2 -e man help` still runs `man help`.
+    if args.get(1).map(String::as_str) == Some("help") {
+        use std::io::IsTerminal as _;
+        let path = config_path();
+        let config = path.as_deref().map(|p| (p, p.exists()));
+        let bold = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        print!("{}", usage_guide(&Keybindings::load(), config, bold));
+        return Ok(());
     }
 
     // Full CLI (§12.2) via the shared, tested `sampa-cli` parser: -e/-- CMD…,
@@ -3831,6 +3843,8 @@ fn spawn_session(
     }));
     let images = Arc::new(Mutex::new(ImageStore::default()));
     let (tx, rx) = channel();
+    // Tell the shell where this binary is (SAMPA2_BIN), for the shell integration's `help`
+    // and option completion.
     let pty = Arc::new(Mutex::new(spawn(
         SpawnConfig { shell, args, cwd, cols, rows, env: shell_env() },
         tx,
@@ -5131,11 +5145,19 @@ impl Keybindings {
     /// a rebind shows immediately: the §3a actions in order, then the §3b fixed rows
     /// (Paste from its live binding; scroll/Esc are literals). Empty chords are skipped.
     fn help_rows(&self) -> Vec<(String, String)> {
+        self.shortcut_rows("This help", "Close this help, an overlay, or a panel")
+    }
+
+    /// The shortcut rows shared by the overlay and `sampa2 help`, which differ only in how
+    /// they name the `help` action and the Esc row (the overlay *is* "this help"; the
+    /// printed guide isn't).
+    fn shortcut_rows(&self, help_label: &str, esc_label: &str) -> Vec<(String, String)> {
         let mut rows: Vec<(String, String)> = ACTIONS
             .iter()
             .filter(|(a, _, _, _)| *a != Action::Paste)
             .filter_map(|(a, _, label, _)| {
                 let c = self.chord_str(*a);
+                let label = if *a == Action::Help { help_label } else { label };
                 (!c.is_empty()).then(|| (prettify_chord(c), label.to_string()))
             })
             .collect();
@@ -5145,9 +5167,138 @@ impl Keybindings {
         }
         rows.push(("Shift+PageUp".to_string(), "Scroll history up".to_string()));
         rows.push(("Shift+PageDown".to_string(), "Scroll history down".to_string()));
-        rows.push(("Esc".to_string(), "Close this help, an overlay, or a panel".to_string()));
+        rows.push(("Esc".to_string(), esc_label.to_string()));
         rows
     }
+}
+
+/// The commands `Action::EnhancePs` routes to a dedicated view (everything else gets the ps
+/// decorator), in the order the guide lists them. Kept beside [`enhance_view_for`] by a test.
+const ENHANCE_COMMANDS: &[&str] = &["cd", "du", "free", "df", "ping", "uptime", "netstat", "ss", "git"];
+
+/// `sampa2 help` — a plain-text guide to using the terminal, printed to stdout. Like the
+/// overlay, every shortcut it names comes from the live keybindings (defaults + config), so a
+/// rebind shows up here too. `config` is the config file's path and whether it exists yet;
+/// `bold` styles the section headings (only when writing to a terminal).
+fn usage_guide(keys: &Keybindings, config: Option<(&std::path::Path, bool)>, bold: bool) -> String {
+    use std::fmt::Write as _;
+    let chord = |a: Action| match keys.chord_str(a) {
+        "" => "(unbound)".to_string(),
+        c => prettify_chord(c),
+    };
+    let head = |s: &str| if bold { format!("\x1b[1m{s}\x1b[0m") } else { s.to_string() };
+    let table = |out: &mut String, rows: &[(String, String)]| {
+        let w = rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+        for (k, v) in rows {
+            let pad = w - k.chars().count();
+            let _ = writeln!(out, "  {k}{}  {v}", " ".repeat(pad));
+        }
+    };
+    let mut out = String::new();
+
+    let _ = writeln!(out, "{}", head(&format!("Sampa terminal {} — how to use it", env!("CARGO_PKG_VERSION"))));
+    out.push('\n');
+    out.push_str(
+        "  Sampa is a regular terminal running your shell, plus keyboard-driven\n  \
+         helpers. Most helpers act on the command you have typed at the prompt:\n  \
+         type it (don't press Enter), then press the helper's shortcut. Helpers\n  \
+         are read-only — anything that builds a command types it at your prompt\n  \
+         for you to run; nothing runs on its own.\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("KEYBOARD SHORTCUTS"));
+    table(&mut out, &keys.shortcut_rows("Show the shortcut overlay", "Close an overlay or panel"));
+    out.push('\n');
+
+    let _ = writeln!(out, "{}", head(&format!("ENHANCE VIEWS — {} on the typed command", chord(Action::EnhancePs))));
+    let mut views: Vec<(String, String)> = ENHANCE_COMMANDS
+        .iter()
+        .filter_map(|c| enhance_view_for(c).map(|v| (c.to_string(), v.to_string())))
+        .collect();
+    views.push(("anything else".into(), "ps decorator (sorting, bars, inspector)".into()));
+    table(&mut out, &views);
+    let _ = writeln!(
+        out,
+        "  In the du view, t toggles treemap/rings.\n  {} colours ps output in place.\n",
+        chord(Action::EnhancePsInplace)
+    );
+
+    let _ = writeln!(out, "{}", head(&format!("MAN PANEL — {}", chord(Action::ToggleMan))));
+    out.push_str(
+        "  Shows the man page of the typed command. For gh, cargo, npm, docker, kubectl,\n  \
+         helm and aws it shows a cheat-sheet of subcommands instead; type a subcommand\n  \
+         (e.g. \"gh repo\") to drill in.\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("MOUSE"));
+    table(
+        &mut out,
+        &[
+            ("Drag".into(), "Select text (double-click: word, triple-click: line, Alt: block)".into()),
+            ("Middle-click".into(), "Paste the last selection".into()),
+            ("Ctrl+click".into(), "Open a link (asks first)".into()),
+            ("Wheel".into(), "Scroll history (Shift+wheel when an app captures the mouse)".into()),
+            ("Tab bar".into(), "Click to switch, drag to reorder, + for a new tab".into()),
+            ("Pane divider".into(), "Drag to resize split panes".into()),
+        ],
+    );
+    out.push('\n');
+
+    let _ = writeln!(out, "{}", head("OPT-IN FEATURES (off by default, they use the network)"));
+    let _ = writeln!(
+        out,
+        "  AI ({}, {}, {}): set [ai] enabled = true in the\n  \
+         config and export ANTHROPIC_API_KEY in your shell, then relaunch Sampa.",
+        chord(Action::Ai),
+        chord(Action::Explain),
+        chord(Action::AnalyzeWindow)
+    );
+    let _ = writeln!(
+        out,
+        "  URL preview ({}): set [url_preview] enabled = true in the config.\n",
+        chord(Action::PreviewUrl)
+    );
+
+    let _ = writeln!(out, "{}", head("SHELL INTEGRATION (recommended)"));
+    out.push_str(
+        "  Add one line to your shell rc so the helpers see exactly what you typed:\n    \
+         eval \"$(sampa2 --shell-integration zsh)\"    # ~/.zshrc\n    \
+         eval \"$(sampa2 --shell-integration bash)\"   # ~/.bashrc\n  \
+         It also defines `help` in the shell to print this guide (in bash,\n  \
+         `help <builtin>` still shows bash's own help).\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("CONFIGURATION"));
+    match config {
+        Some((path, exists)) => {
+            let note = if exists { "" } else { " (not created yet)" };
+            let _ = writeln!(out, "  File: {}{note}", path.display());
+        }
+        None => out.push_str("  File: ~/.config/sampa2/config.toml\n"),
+    }
+    out.push_str("  Changes apply live, without a restart. To rebind a shortcut:\n    [keybindings]\n");
+    let _ = writeln!(out, "    help = \"Ctrl+Shift+H\"");
+    // The bindable config keys, wrapped to the guide's ~80-column width.
+    let mut line = String::from("  Actions you can bind:");
+    for (i, (_, key, _, _)) in ACTIONS.iter().enumerate() {
+        let word = format!(" {key}{}", if i + 1 == ACTIONS.len() { "." } else { "," });
+        if line.len() + word.len() > 80 {
+            let _ = writeln!(out, "{line}");
+            line = String::from("   ");
+        }
+        line.push_str(&word);
+    }
+    let _ = writeln!(out, "{line}\n");
+
+    let _ = writeln!(out, "{}", head("MORE"));
+    table(
+        &mut out,
+        &[
+            ("sampa2 --help".into(), "Command-line options".into()),
+            ("sampa2 help".into(), "This guide".into()),
+        ],
+    );
+    out
 }
 
 /// Read `[keybindings]` `key = "chord"` entries from the config file (a tiny hand
@@ -5539,6 +5690,196 @@ fn command_at_prompt(snap: &Snapshot, cmd_start: Option<(i32, usize)>) -> String
     command_from_grid(snap)
 }
 
+/// The command at the prompt inside a tmux pane: the cursor's row from the pane's left edge
+/// (`pane_left`) up to the cursor, prompt stripped. tmux draws its panes side by side on
+/// one grid, so reading from column 0 would prepend whatever a pane to the left shows.
+/// There is no OSC 133 here — tmux does not forward the marks — so this is always the
+/// prompt heuristic, as [`command_from_grid`] is without shell integration.
+fn command_in_pane(snap: &Snapshot, pane_left: usize) -> String {
+    let Some((r, c)) = snap.cursor_rc else {
+        return String::new();
+    };
+    if r >= snap.rows || c <= pane_left {
+        return String::new();
+    }
+    let end = c.min(snap.cols);
+    let row: String = (pane_left..end).map(|x| snap.cell(r, x).c).collect();
+    strip_prompt(&row)
+}
+
+/// The command at the prompt, whether the shell owns the screen or tmux does.
+///
+/// tmux always runs on the alternate screen, which on its own reads as "a full-screen app
+/// owns the screen — no prompt to read". With `pane` (the attached tmux client's current
+/// pane, see [`tmux_pane_of`]) the prompt is read inside that pane instead; a pane that is
+/// itself on its alternate screen (vim in the pane) or in copy mode has no prompt either.
+/// The OSC 133 `cmd_start` is ignored under tmux: it was recorded before tmux took over
+/// and points at the outer shell's prompt, not the pane's.
+fn prompt_command<L: EventListener>(
+    term: &Term<L>,
+    theme: &Theme,
+    cmd_start: Option<(i32, usize)>,
+    pane: Option<&TmuxPane>,
+) -> String {
+    let snap = || build_snapshot(term, theme, cursor_style_of(term), true);
+    match pane {
+        Some(p) if p.busy => String::new(),
+        Some(p) => command_in_pane(&snap(), p.left),
+        None if term.mode().contains(TermMode::ALT_SCREEN) => String::new(),
+        None => command_at_prompt(&snap(), cmd_start),
+    }
+}
+
+/// How long a `tmux list-clients` query may take. It answers in a few milliseconds; this
+/// is a backstop against a wedged server, and it runs on the UI thread, so it is short.
+const TMUX_QUERY_TIMEOUT_MS: u64 = 400;
+
+/// What sampa needs to know about the tmux pane the user is looking at.
+#[derive(Debug, Clone, PartialEq)]
+struct TmuxPane {
+    /// `#{pane_current_path}` — the pane's shell's directory, which `/proc/<pid>/cwd` of
+    /// the tmux *client* (sampa's child) is not: that is wherever tmux was started.
+    cwd: String,
+    /// `#{pane_left}` — the pane's first column on the grid.
+    left: usize,
+    /// The pane is on its own alternate screen or in copy mode: no prompt to read.
+    busy: bool,
+}
+
+/// The `-F` format for [`parse_tmux_clients`]. The path goes last so a tab inside it
+/// survives the split.
+const TMUX_CLIENT_FORMAT: &str =
+    "#{client_pid}\t#{pane_left}\t#{alternate_on}\t#{pane_in_mode}\t#{pane_current_path}";
+
+/// Pick `client`'s line out of `tmux list-clients -F TMUX_CLIENT_FORMAT` output.
+fn parse_tmux_clients(out: &str, client: u32) -> Option<TmuxPane> {
+    out.lines().find_map(|line| {
+        let mut f = line.splitn(5, '\t');
+        if f.next()?.parse::<u32>().ok()? != client {
+            return None;
+        }
+        let left = f.next()?.parse().ok()?;
+        let alt = f.next()? == "1";
+        let in_mode = f.next()? == "1";
+        let cwd = f.next()?.to_string();
+        Some(TmuxPane { cwd, left, busy: alt || in_mode })
+    })
+}
+
+/// The terminal's foreground process group: field 8 (`tpgid`) of `/proc/<pid>/stat`. The
+/// fields are counted after the last `)`, since `comm` may itself contain spaces and
+/// parentheses (the tmux client's is `tmux: client`).
+fn stat_tpgid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // state ppid pgrp session tty_nr tpgid
+    let tpgid: i64 = rest.split_whitespace().nth(5)?.parse().ok()?;
+    u32::try_from(tpgid).ok().filter(|&p| p > 0)
+}
+
+/// The socket a tmux client talks to, from its argv the way tmux itself resolves it:
+/// `-S path` wins, else `-L name` (default `default`) under `$TMUX_TMPDIR` (default `/tmp`)
+/// `/tmux-<uid>/`. Options cluster getopt-style (`-uL name`, `-Lname`); parsing stops at
+/// the first non-option word, which is the tmux command.
+fn tmux_socket(argv: &[String], tmpdir: Option<&str>, uid: u32) -> std::path::PathBuf {
+    let (mut label, mut path) = (None::<String>, None::<String>);
+    let mut args = argv.iter().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--" || !a.starts_with('-') || a.len() < 2 {
+            break;
+        }
+        for (i, ch) in a.char_indices().skip(1) {
+            if !"cfLST".contains(ch) {
+                continue; // a flag without an argument (-2, -u, -v, …)
+            }
+            let inline = &a[i + ch.len_utf8()..];
+            let val = if inline.is_empty() { args.next().cloned() } else { Some(inline.to_string()) };
+            match ch {
+                'L' => label = val,
+                'S' => path = val,
+                _ => {}
+            }
+            break; // the rest of this word, if any, was the argument
+        }
+    }
+    if let Some(p) = path {
+        return p.into();
+    }
+    let dir = tmpdir.filter(|d| !d.is_empty()).unwrap_or("/tmp");
+    std::path::Path::new(dir)
+        .join(format!("tmux-{uid}"))
+        .join(label.as_deref().unwrap_or("default"))
+}
+
+/// Run `cmd` with stdout captured, killing it if it has not finished in `timeout_ms`.
+/// `None` when it cannot be spawned or runs out of time.
+fn run_bounded(mut cmd: std::process::Command, timeout_ms: u64) -> Option<String> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        return None;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+        Ok(t) => {
+            let _ = child.wait();
+            Some(t)
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+/// The tmux pane the user is looking at, when the program in the foreground of sampa's
+/// pty — the child `shell_pid` or something it started — is a tmux client.
+///
+/// Costs two small `/proc` reads when it is not tmux, which is the common case. When it is,
+/// asks that client's own server (the same binary, via `/proc/<pid>/exe`, so the protocol
+/// versions match) with `list-clients`, and keeps the line whose `client_pid` is the
+/// foreground process. Read-only: `list-clients` changes nothing, and no shell is involved.
+fn tmux_pane_of(shell_pid: u32) -> Option<TmuxPane> {
+    let fg = stat_tpgid(&std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?)?;
+    let comm = std::fs::read_to_string(format!("/proc/{fg}/comm")).ok()?;
+    if !comm.trim_end().starts_with("tmux") {
+        return None;
+    }
+    let argv: Vec<String> = std::fs::read(format!("/proc/{fg}/cmdline"))
+        .ok()?
+        .split(|&b| b == 0)
+        .filter(|w| !w.is_empty())
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
+    let environ = std::fs::read(format!("/proc/{fg}/environ")).unwrap_or_default();
+    let tmpdir = environ
+        .split(|&b| b == 0)
+        .find_map(|kv| kv.strip_prefix(b"TMUX_TMPDIR="))
+        .map(|v| String::from_utf8_lossy(v).into_owned());
+    let uid = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("/proc/{fg}")).ok()?.uid()
+    };
+    let socket = tmux_socket(&argv, tmpdir.as_deref(), uid);
+    let exe = std::fs::read_link(format!("/proc/{fg}/exe"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("tmux"));
+    let mut cmd = std::process::Command::new(exe);
+    cmd.env_remove("TMUX")
+        .arg("-S")
+        .arg(&socket)
+        .args(["list-clients", "-F", TMUX_CLIENT_FORMAT]);
+    parse_tmux_clients(&run_bounded(cmd, TMUX_QUERY_TIMEOUT_MS)?, fg)
+}
+
 /// Read the whole terminal buffer — scrollback history *and* the active screen — as plain
 /// text, one grid line per output line, control cells collapsed to spaces and trailing
 /// pad-space trimmed. Feeds [`decorate_scrollback`], which finds the `ps` header itself, so
@@ -5747,40 +6088,14 @@ fn ps_describe(rows: &[(String, String)]) -> std::collections::HashMap<String, S
         return std::collections::HashMap::new();
     }
     let mut cmd = std::process::Command::new("whatis");
-    cmd.env("COLUMNS", WHATIS_COLUMNS)
-        .env("MANWIDTH", WHATIS_COLUMNS)
-        .arg("--")
-        .args(&names)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        // Unknown names go to stderr one line each ("foo: nothing appropriate."); that is
-        // the normal case, not a failure, so it is dropped rather than read.
-        .stderr(std::process::Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return std::collections::HashMap::new(); // no man-db on this system
-    };
-    let Some(mut out) = child.stdout.take() else {
-        let _ = child.kill();
-        return std::collections::HashMap::new();
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
-    });
-    let text = match rx.recv_timeout(std::time::Duration::from_millis(WHATIS_TIMEOUT_MS)) {
-        Ok(t) => {
-            let _ = child.wait();
-            t
-        }
-        Err(_) => {
-            let _ = child.kill();
-            return std::collections::HashMap::new();
-        }
-    };
-    parse_whatis(&text)
+    // Unknown names go to stderr one line each ("foo: nothing appropriate."); that is the
+    // normal case, not a failure, so `run_bounded` drops stderr rather than reading it.
+    cmd.env("COLUMNS", WHATIS_COLUMNS).env("MANWIDTH", WHATIS_COLUMNS).arg("--").args(&names);
+    // `None`: no man-db on this system, or a wedged mandb.
+    match run_bounded(cmd, WHATIS_TIMEOUT_MS) {
+        Some(text) => parse_whatis(&text),
+        None => std::collections::HashMap::new(),
+    }
 }
 
 /// Below this many columns the `DESC` column is dropped entirely (spec §5), the same
@@ -9988,14 +10303,33 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
         self.request_redraw();
     }
 
-    /// The session shell's current working directory (via `/proc/<pid>/cwd`), so a
-    /// preview's `ls`/`cat` reflect what the user sees.
+    /// The session shell's current working directory, so a preview's `ls`/`cat`, the `du`
+    /// scan and the `cd` picker reflect what the user sees. Under tmux that is the attached
+    /// pane's directory, not the tmux client's (see [`Self::cwd_for`]).
     fn session_cwd(&self) -> Option<String> {
+        let pane = self.tmux_pane();
+        self.cwd_for(pane.as_ref())
+    }
+
+    /// [`Self::session_cwd`] for a caller that already asked tmux: the pane's directory when
+    /// there is one, else `/proc/<pid>/cwd` of sampa's child — which, under tmux, is only
+    /// where tmux happened to be started.
+    fn cwd_for(&self, pane: Option<&TmuxPane>) -> Option<String> {
+        if let Some(p) = pane.filter(|p| !p.cwd.is_empty()) {
+            return Some(p.cwd.clone());
+        }
         let pid = self.pty.lock().ok()?.pid()?;
         std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()?
             .to_str()
             .map(str::to_string)
+    }
+
+    /// The tmux pane in front of the user, when tmux is the foreground program on this
+    /// session's pty (see [`tmux_pane_of`]). `None` — after two `/proc` reads — otherwise.
+    fn tmux_pane(&self) -> Option<TmuxPane> {
+        let pid = self.pty.lock().ok()?.pid()?;
+        tmux_pane_of(pid)
     }
 
     /// Schedule a debounced preview of the current line. After the debounce, only the
@@ -10011,7 +10345,10 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
             + 1;
         let gen_arc = std::sync::Arc::clone(&self.preview_gen);
         let proxy = self.proxy.clone();
-        let cwd = self.session_cwd();
+        // Asked once, here on the UI thread: it gives both the directory and where in the
+        // grid the pane's prompt is.
+        let pane = self.tmux_pane();
+        let cwd = self.cwd_for(pane.as_ref());
         let state = std::sync::Arc::clone(&self.state);
         let theme = self.theme;
         std::thread::spawn(move || {
@@ -10029,12 +10366,7 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
             let line = state
                 .lock()
                 .ok()
-                .and_then(|g| {
-                    (!g.term.mode().contains(TermMode::ALT_SCREEN)).then(|| {
-                        let snap = build_snapshot(&g.term, &theme, cursor_style_of(&g.term), true);
-                        command_at_prompt(&snap, g.cmd_start)
-                    })
-                })
+                .map(|g| prompt_command(&g.term, &theme, g.cmd_start, pane.as_ref()))
                 .unwrap_or_default();
             if line.is_empty() {
                 // Clears the panel back to idle (e.g. an empty prompt after Enter).
@@ -10055,17 +10387,13 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
     /// Synchronous — used by the man panel, which fires on a keypress when the grid is
     /// already current (no pending echo).
     fn grid_command_line(&self) -> String {
+        // Ask tmux before taking the grid lock: the query spawns a process, and the pty
+        // reader needs that lock to keep draining output meanwhile.
+        let pane = self.tmux_pane();
         let Ok(g) = self.state.lock() else {
             return String::new();
         };
-        if g.term.mode().contains(TermMode::ALT_SCREEN) {
-            return String::new();
-        }
-        // cursor_on=true so cursor_rc is populated; prefer the OSC 133 command-start.
-        let snap = build_snapshot(&g.term, &self.theme, cursor_style_of(&g.term), true);
-        let cmd_start = g.cmd_start;
-        drop(g);
-        command_at_prompt(&snap, cmd_start)
+        prompt_command(&g.term, &self.theme, g.cmd_start, pane.as_ref())
     }
 
     /// Accept a completed preview if it's still the newest and the panel is open.
@@ -13984,7 +14312,7 @@ mod tests {
         );
         // Every command the EnhancePs match arm names has an entry here, so the two
         // tables can't drift apart silently.
-        for cmd in ["cd", "du", "free", "df", "ping", "uptime", "netstat", "ss", "git"] {
+        for cmd in ENHANCE_COMMANDS {
             assert!(enhance_view_for(cmd).is_some(), "{cmd} has no view name");
         }
     }
@@ -14374,6 +14702,43 @@ mod tests {
         assert_eq!(by_label("Paste").as_deref(), Some("Ctrl+Shift+V")); // fixed row present
         assert_eq!(by_label("Close this help, an overlay, or a panel").as_deref(), Some("Esc"));
         assert!(rows.iter().all(|(c, _)| !c.is_empty())); // spec §5
+    }
+
+    // `sampa2 help`: every shortcut the overlay lists is in the printed guide too, with the
+    // guide's own wording for the help/Esc rows, plus the enhance-view table and config path.
+    #[test]
+    fn usage_guide_lists_shortcuts_views_and_config() {
+        let keys = default_keys();
+        let path = std::path::Path::new("/home/u/.config/sampa2/config.toml");
+        let g = usage_guide(&keys, Some((path, false)), false);
+        for (chord, label) in keys.shortcut_rows("Show the shortcut overlay", "Close an overlay or panel") {
+            assert!(g.contains(&chord) && g.contains(&label), "guide misses {chord} {label}");
+        }
+        assert!(g.contains("Show the shortcut overlay"));
+        assert!(!g.contains("This help"));
+        for cmd in ENHANCE_COMMANDS {
+            assert!(g.contains(enhance_view_for(cmd).unwrap()), "guide misses the {cmd} view");
+        }
+        assert!(g.contains("ENHANCE VIEWS — Ctrl+Shift+D"));
+        assert!(g.contains("/home/u/.config/sampa2/config.toml (not created yet)"));
+        for (_, key, _, _) in ACTIONS {
+            assert!(g.contains(key), "guide misses bindable action {key}");
+        }
+        assert!(!g.contains('\x1b')); // plain when not styled
+        assert!(g.lines().all(|l| l.chars().count() <= 80), "a guide line is too wide");
+        assert!(usage_guide(&keys, None, true).contains("\x1b[1mKEYBOARD SHORTCUTS\x1b[0m"));
+    }
+
+    // A rebind shows in the guide (it reads the live keybindings, not the defaults), and an
+    // unbound action reads as "(unbound)" rather than a blank.
+    #[test]
+    fn usage_guide_follows_rebinds() {
+        let mut ov = std::collections::HashMap::new();
+        ov.insert("enhance_ps".to_string(), "Ctrl+Shift+K".to_string());
+        ov.insert("ai".to_string(), String::new());
+        let g = usage_guide(&Keybindings::from_overrides(&ov), None, false);
+        assert!(g.contains("ENHANCE VIEWS — Ctrl+Shift+K"));
+        assert!(g.contains("AI ((unbound),"));
     }
 
     #[test]
@@ -15520,6 +15885,103 @@ mod tests {
         assert_eq!(strip_prompt("❯ "), "");
     }
 
+    // --- tmux (enhance views, man panel, preview under a multiplexer) ---
+
+    /// A 40×3 terminal on the alternate screen, drawn the way tmux draws a vertical split:
+    /// a left pane running `vim` behind a `❯` prompt, a border, and the right pane's `%`
+    /// prompt with `du` typed and the cursor after it.
+    fn tmux_split_term() -> Term<VoidListener> {
+        let mut parser: Processor = Processor::new();
+        let mut term = Term::new(TermConfig::default(), &TermSize::new(40, 3), VoidListener);
+        parser.advance(&mut term, "\x1b[?1049h❯ vim notes   │% du".as_bytes());
+        term
+    }
+
+    #[test]
+    fn prompt_command_reads_the_tmux_pane_from_its_left_edge() {
+        let term = tmux_split_term();
+        let pane = TmuxPane { cwd: "/repo".into(), left: 15, busy: false };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&pane)), "du");
+        // Read from column 0 the left pane's prompt wins the heuristic — the reason the
+        // pane offset is asked for at all.
+        let snap = build_snapshot(&term, &Theme::default(), CursorStyle::Block, true);
+        assert_eq!(command_from_grid(&snap), "vim notes   │% du");
+    }
+
+    #[test]
+    fn prompt_command_refuses_the_alt_screen_without_a_tmux_pane() {
+        let term = tmux_split_term();
+        // A real full-screen app (no tmux client in the foreground): no prompt to read.
+        assert_eq!(prompt_command(&term, &Theme::default(), None, None), "");
+        // vim inside the pane, or copy mode: the pane has no prompt either.
+        let busy = TmuxPane { cwd: "/repo".into(), left: 15, busy: true };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&busy)), "");
+        // A cursor left of the pane (stale offset) reads nothing rather than garbage.
+        let past = TmuxPane { cwd: "/repo".into(), left: 39, busy: false };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&past)), "");
+    }
+
+    #[test]
+    fn prompt_command_without_tmux_is_unchanged() {
+        let mut parser: Processor = Processor::new();
+        let mut term = Term::new(TermConfig::default(), &TermSize::new(40, 3), VoidListener);
+        parser.advance(&mut term, "❯ du -sh".as_bytes());
+        assert_eq!(prompt_command(&term, &Theme::default(), None, None), "du -sh");
+    }
+
+    #[test]
+    fn parse_tmux_clients_picks_the_foreground_client() {
+        let out = "111\t0\t0\t0\t/home/a\n\
+                   222\t81\t0\t0\t/home/b/with\ttab\n\
+                   333\t0\t1\t0\t/x\n\
+                   444\t0\t0\t1\t/y\n";
+        assert_eq!(
+            parse_tmux_clients(out, 222),
+            Some(TmuxPane { cwd: "/home/b/with\ttab".into(), left: 81, busy: false })
+        );
+        assert!(parse_tmux_clients(out, 333).unwrap().busy, "alternate_on");
+        assert!(parse_tmux_clients(out, 444).unwrap().busy, "pane_in_mode");
+        assert_eq!(parse_tmux_clients(out, 999), None);
+        assert_eq!(parse_tmux_clients("garbage\n", 111), None);
+    }
+
+    #[test]
+    fn stat_tpgid_counts_fields_after_the_comm() {
+        // Shape observed for a real client; `comm` holds a space and a colon.
+        let s = "2027338 (tmux: client) S 2027336 2027338 2027338 34825 2027338 4194560 0";
+        assert_eq!(stat_tpgid(s), Some(2027338));
+        // A comm with a `)` in it must not shift the count.
+        assert_eq!(stat_tpgid("7 (a) b) S 1 7 7 34816 42 0"), Some(42));
+        // No controlling terminal: tpgid is -1.
+        assert_eq!(stat_tpgid("9 (kthreadd) S 0 0 0 0 -1 0"), None);
+        assert_eq!(stat_tpgid("nonsense"), None);
+    }
+
+    #[test]
+    fn tmux_socket_resolves_like_tmux() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = std::path::PathBuf::from;
+        assert_eq!(tmux_socket(&a(&["tmux"]), None, 1000), p("/tmp/tmux-1000/default"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-L", "w"]), None, 1000), p("/tmp/tmux-1000/w"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-Lw"]), None, 1000), p("/tmp/tmux-1000/w"));
+        // Clustered flags, and -f's argument skipped rather than read as an option.
+        assert_eq!(
+            tmux_socket(&a(&["tmux", "-f", "/dev/null", "-uL", "w", "attach"]), None, 7),
+            p("/tmp/tmux-7/w")
+        );
+        // -S wins over -L, in either order.
+        assert_eq!(tmux_socket(&a(&["tmux", "-S", "/s", "-L", "w"]), None, 1), p("/s"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-L", "w", "-S/s"]), None, 1), p("/s"));
+        // $TMUX_TMPDIR, and an empty one falls back to /tmp.
+        assert_eq!(tmux_socket(&a(&["tmux"]), Some("/run/u"), 5), p("/run/u/tmux-5/default"));
+        assert_eq!(tmux_socket(&a(&["tmux"]), Some(""), 5), p("/tmp/tmux-5/default"));
+        // Options after the command belong to the command (`new -s x`), not to tmux.
+        assert_eq!(
+            tmux_socket(&a(&["tmux", "new", "-s", "x", "-L", "no"]), None, 5),
+            p("/tmp/tmux-5/default")
+        );
+    }
+
     // --- ps enhancement 1a (spec-ps-native-1a.md) ---
     #[test]
     fn repair_restores_tty_truncated_kernel_bracket() {
@@ -16015,15 +16477,15 @@ zsh (1)              - the Z shell
             ("bash", "complete -D -F __sampa_complete_default"),
         ] {
             let s = shell_integration(shell).expect("known shell");
-            // It asks this binary (found via SAMPA_BIN, which the terminal exports) and
+            // It asks this binary (found via SAMPA2_BIN, which the terminal exports) and
             // installs itself only as the default — never over a command's own completion.
             assert!(s.contains("--complete-options"), "{shell} must call --complete-options");
-            assert!(s.contains("${SAMPA_BIN:-sampa2}"), "{shell} must find the binary via SAMPA_BIN");
+            assert!(s.contains("${SAMPA2_BIN:-sampa2}"), "{shell} must find the binary via SAMPA2_BIN");
             assert!(s.contains(registers), "{shell} must register as the default completion");
             assert!(s.contains("SAMPA_COMPLETE_OPTIONS:-1"), "{shell} must honour the opt-out");
         }
         // The terminal tells its shell where this binary is.
-        assert!(shell_env().iter().any(|(k, v)| k == "SAMPA_BIN" && !v.is_empty()));
+        assert!(shell_env().iter().any(|(k, v)| k == "SAMPA2_BIN" && !v.is_empty()));
     }
 
     #[test]

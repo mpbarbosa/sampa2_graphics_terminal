@@ -1,4 +1,5 @@
-# Sampa terminal — zsh shell integration (OSC 7 cwd + OSC 133 semantic prompt).
+# Sampa terminal — zsh shell integration (OSC 7 cwd + OSC 133 semantic prompt
+# + a `help` command that prints the how-to-use guide).
 #
 # Enable it from your ~/.zshrc, either by evaluating the binary's copy:
 #   eval "$(sampa2 --shell-integration zsh)"
@@ -55,7 +56,7 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]]; then
     [[ $PREFIX == -* ]] || return 1
     local cmd=${words[1]}
     if (( ! ${+__sampa_opt_cache[$cmd]} )); then
-      __sampa_opt_cache[$cmd]=$(command "${SAMPA_BIN:-sampa2}" --complete-options "$cmd" 2>/dev/null)
+      __sampa_opt_cache[$cmd]=$(command "${SAMPA2_BIN:-sampa2}" --complete-options "$cmd" 2>/dev/null)
     fi
     local -a plain valued
     local line name desc
@@ -89,3 +90,14 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]]; then
   }
   add-zsh-hook precmd __sampa_register_completion
 fi
+
+# `help`: Sampa's how-to-use guide (shortcuts from your live config). zsh has no `help`
+# builtin, so `help <topic>` falls back to its man page. `function` form so an existing
+# `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.
+function help {
+  if (( $# )); then
+    man "$@"
+  else
+    "${SAMPA2_BIN:-sampa2}" help
+  fi
+}

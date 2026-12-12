@@ -46,6 +46,14 @@ run, never on its own.
   preview-as-you-type (`Ctrl+Shift+E`), search (`Ctrl+Shift+F`), tabs, and a help overlay
   (`Ctrl+Shift+?`) that lists every binding.
 
+## Getting help
+
+Run `sampa2 help` (or just `help` at the prompt, with the shell integration below enabled)
+for a guide to using the terminal: every shortcut — read from your config, so rebinds
+show — plus the enhance views, mouse actions, opt-in features and configuration. Inside
+the window, `Ctrl+Shift+?` shows the shortcut overlay. In bash, `help <builtin>` still
+shows bash's own help.
+
 ## Status
 
 **N0–N4 shipped & verified**, packaged (`.deb`/AppImage/`.rpm`), and released (see the

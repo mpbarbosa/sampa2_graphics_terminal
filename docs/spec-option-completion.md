@@ -65,6 +65,6 @@ that page and every command gets option completion.
 
 ## 5. Plumbing
 
-The terminal exports `SAMPA_BIN` (its own path; the AppImage when run as one) to its
-shell, and the scripts run `${SAMPA_BIN:-sampa2} --complete-options <command>`, which prints
+The terminal exports `SAMPA2_BIN` (its own path; the AppImage when run as one) to its
+shell, and the scripts run `${SAMPA2_BIN:-sampa2} --complete-options <command>`, which prints
 `NAME<TAB>DESCRIPTION` lines (a `NAME` ending in `=` takes its value after the `=`).
