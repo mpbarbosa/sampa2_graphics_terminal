@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.21.0] - 2026-12-12
+
+**`help` says how to use the terminal.** Sampa's helpers are all behind shortcuts, and until
+now the only way to find them was `Ctrl+Shift+?` — which you have to already know. `sampa2
+help` prints a guide: every shortcut, the `Ctrl+Shift+D` view each command opens, the
+man-panel cheat-sheets, mouse actions, how to switch on AI and URL preview, shell
+integration, and where the config lives and how to rebind. With the shell integration on,
+typing `help` at the prompt prints the same guide.
+
+**The guide reads your keybindings, not the defaults**, the same way the overlay does, so a
+rebind shows up in both. In bash, `help cd` still shows bash's own help; zsh has no `help`
+builtin, so `help <topic>` opens the man page. Each shell Sampa starts gets `SAMPA2_BIN`,
+the path of the running binary, so `help` finds the right one even when `sampa2` is not on
+`$PATH` — a dev build or an AppImage.
+
+**The enhance views work inside tmux.** tmux draws on the alternate screen, which Sampa took
+to mean a full-screen app had the screen, so `Ctrl+Shift+D` with `du` typed fell through to
+"Not available while a full-screen app is running" — and the man and preview panels went
+blank the same way.
+
+### Features
+
+- **`sampa2 help`**, and a `help` function in the bash/zsh shell integration, print a guide
+  to using the terminal built from the live keybindings. Documented in the README and the
+  man page.
+
+### Fixed
+
+- **Enhance views, the man panel and the preview panel now work inside tmux.** When the
+  foreground process is a tmux client, Sampa asks its server for the current pane: the
+  typed command is read from that pane's left edge, so a split neighbour never leaks into
+  it, and `du` and the `cd` picker start in the pane's directory instead of wherever tmux
+  was launched. A pane running vim or in copy mode still has no prompt, as before. Off tmux
+  the cost is two `/proc` reads. The `ps` decorator stays unavailable under tmux,
+  which keeps the scrollback itself.
+
+### Testing
+
+- The guide is checked to list every shortcut, enhance view and bindable action, to follow a
+  rebind, to show `(unbound)` for an empty binding, and to stay within 80 columns.
+
 ## [0.20.1] - 2026-11-14
 
 ### Fixed
