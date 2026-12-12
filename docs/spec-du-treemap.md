@@ -35,7 +35,9 @@ DESIGN.md §10.1 / §13).
 ## 3. Scanning
 
 - On trigger, the emulator runs a **read-only `du`** on the **session cwd** (obtained like
-  the other cwd-aware features: OSC 7 if present, else `/proc/<pid>/cwd`). The command is
+  the other cwd-aware features: the attached tmux pane's `#{pane_current_path}` when tmux is
+  in the foreground — see [spec-enhance-views.md](spec-enhance-views.md) — else
+  `/proc/<pid>/cwd`). The command is
   `du -k -x --max-depth=4 <cwd>`: kibibytes (portable), one filesystem (`-x`, so it doesn't
   wander into mounts), depth-capped to bound the output.
 - **`du` traverses the whole subtree and can be slow**, so it runs off the UI/async thread

@@ -5519,6 +5519,196 @@ fn command_at_prompt(snap: &Snapshot, cmd_start: Option<(i32, usize)>) -> String
     command_from_grid(snap)
 }
 
+/// The command at the prompt inside a tmux pane: the cursor's row from the pane's left edge
+/// (`pane_left`) up to the cursor, prompt stripped. tmux draws its panes side by side on
+/// one grid, so reading from column 0 would prepend whatever a pane to the left shows.
+/// There is no OSC 133 here — tmux does not forward the marks — so this is always the
+/// prompt heuristic, as [`command_from_grid`] is without shell integration.
+fn command_in_pane(snap: &Snapshot, pane_left: usize) -> String {
+    let Some((r, c)) = snap.cursor_rc else {
+        return String::new();
+    };
+    if r >= snap.rows || c <= pane_left {
+        return String::new();
+    }
+    let end = c.min(snap.cols);
+    let row: String = (pane_left..end).map(|x| snap.cell(r, x).c).collect();
+    strip_prompt(&row)
+}
+
+/// The command at the prompt, whether the shell owns the screen or tmux does.
+///
+/// tmux always runs on the alternate screen, which on its own reads as "a full-screen app
+/// owns the screen — no prompt to read". With `pane` (the attached tmux client's current
+/// pane, see [`tmux_pane_of`]) the prompt is read inside that pane instead; a pane that is
+/// itself on its alternate screen (vim in the pane) or in copy mode has no prompt either.
+/// The OSC 133 `cmd_start` is ignored under tmux: it was recorded before tmux took over
+/// and points at the outer shell's prompt, not the pane's.
+fn prompt_command<L: EventListener>(
+    term: &Term<L>,
+    theme: &Theme,
+    cmd_start: Option<(i32, usize)>,
+    pane: Option<&TmuxPane>,
+) -> String {
+    let snap = || build_snapshot(term, theme, cursor_style_of(term), true);
+    match pane {
+        Some(p) if p.busy => String::new(),
+        Some(p) => command_in_pane(&snap(), p.left),
+        None if term.mode().contains(TermMode::ALT_SCREEN) => String::new(),
+        None => command_at_prompt(&snap(), cmd_start),
+    }
+}
+
+/// How long a `tmux list-clients` query may take. It answers in a few milliseconds; this
+/// is a backstop against a wedged server, and it runs on the UI thread, so it is short.
+const TMUX_QUERY_TIMEOUT_MS: u64 = 400;
+
+/// What sampa needs to know about the tmux pane the user is looking at.
+#[derive(Debug, Clone, PartialEq)]
+struct TmuxPane {
+    /// `#{pane_current_path}` — the pane's shell's directory, which `/proc/<pid>/cwd` of
+    /// the tmux *client* (sampa's child) is not: that is wherever tmux was started.
+    cwd: String,
+    /// `#{pane_left}` — the pane's first column on the grid.
+    left: usize,
+    /// The pane is on its own alternate screen or in copy mode: no prompt to read.
+    busy: bool,
+}
+
+/// The `-F` format for [`parse_tmux_clients`]. The path goes last so a tab inside it
+/// survives the split.
+const TMUX_CLIENT_FORMAT: &str =
+    "#{client_pid}\t#{pane_left}\t#{alternate_on}\t#{pane_in_mode}\t#{pane_current_path}";
+
+/// Pick `client`'s line out of `tmux list-clients -F TMUX_CLIENT_FORMAT` output.
+fn parse_tmux_clients(out: &str, client: u32) -> Option<TmuxPane> {
+    out.lines().find_map(|line| {
+        let mut f = line.splitn(5, '\t');
+        if f.next()?.parse::<u32>().ok()? != client {
+            return None;
+        }
+        let left = f.next()?.parse().ok()?;
+        let alt = f.next()? == "1";
+        let in_mode = f.next()? == "1";
+        let cwd = f.next()?.to_string();
+        Some(TmuxPane { cwd, left, busy: alt || in_mode })
+    })
+}
+
+/// The terminal's foreground process group: field 8 (`tpgid`) of `/proc/<pid>/stat`. The
+/// fields are counted after the last `)`, since `comm` may itself contain spaces and
+/// parentheses (the tmux client's is `tmux: client`).
+fn stat_tpgid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // state ppid pgrp session tty_nr tpgid
+    let tpgid: i64 = rest.split_whitespace().nth(5)?.parse().ok()?;
+    u32::try_from(tpgid).ok().filter(|&p| p > 0)
+}
+
+/// The socket a tmux client talks to, from its argv the way tmux itself resolves it:
+/// `-S path` wins, else `-L name` (default `default`) under `$TMUX_TMPDIR` (default `/tmp`)
+/// `/tmux-<uid>/`. Options cluster getopt-style (`-uL name`, `-Lname`); parsing stops at
+/// the first non-option word, which is the tmux command.
+fn tmux_socket(argv: &[String], tmpdir: Option<&str>, uid: u32) -> std::path::PathBuf {
+    let (mut label, mut path) = (None::<String>, None::<String>);
+    let mut args = argv.iter().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--" || !a.starts_with('-') || a.len() < 2 {
+            break;
+        }
+        for (i, ch) in a.char_indices().skip(1) {
+            if !"cfLST".contains(ch) {
+                continue; // a flag without an argument (-2, -u, -v, …)
+            }
+            let inline = &a[i + ch.len_utf8()..];
+            let val = if inline.is_empty() { args.next().cloned() } else { Some(inline.to_string()) };
+            match ch {
+                'L' => label = val,
+                'S' => path = val,
+                _ => {}
+            }
+            break; // the rest of this word, if any, was the argument
+        }
+    }
+    if let Some(p) = path {
+        return p.into();
+    }
+    let dir = tmpdir.filter(|d| !d.is_empty()).unwrap_or("/tmp");
+    std::path::Path::new(dir)
+        .join(format!("tmux-{uid}"))
+        .join(label.as_deref().unwrap_or("default"))
+}
+
+/// Run `cmd` with stdout captured, killing it if it has not finished in `timeout_ms`.
+/// `None` when it cannot be spawned or runs out of time.
+fn run_bounded(mut cmd: std::process::Command, timeout_ms: u64) -> Option<String> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        return None;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+        Ok(t) => {
+            let _ = child.wait();
+            Some(t)
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+/// The tmux pane the user is looking at, when the program in the foreground of sampa's
+/// pty — the child `shell_pid` or something it started — is a tmux client.
+///
+/// Costs two small `/proc` reads when it is not tmux, which is the common case. When it is,
+/// asks that client's own server (the same binary, via `/proc/<pid>/exe`, so the protocol
+/// versions match) with `list-clients`, and keeps the line whose `client_pid` is the
+/// foreground process. Read-only: `list-clients` changes nothing, and no shell is involved.
+fn tmux_pane_of(shell_pid: u32) -> Option<TmuxPane> {
+    let fg = stat_tpgid(&std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?)?;
+    let comm = std::fs::read_to_string(format!("/proc/{fg}/comm")).ok()?;
+    if !comm.trim_end().starts_with("tmux") {
+        return None;
+    }
+    let argv: Vec<String> = std::fs::read(format!("/proc/{fg}/cmdline"))
+        .ok()?
+        .split(|&b| b == 0)
+        .filter(|w| !w.is_empty())
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
+    let environ = std::fs::read(format!("/proc/{fg}/environ")).unwrap_or_default();
+    let tmpdir = environ
+        .split(|&b| b == 0)
+        .find_map(|kv| kv.strip_prefix(b"TMUX_TMPDIR="))
+        .map(|v| String::from_utf8_lossy(v).into_owned());
+    let uid = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("/proc/{fg}")).ok()?.uid()
+    };
+    let socket = tmux_socket(&argv, tmpdir.as_deref(), uid);
+    let exe = std::fs::read_link(format!("/proc/{fg}/exe"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("tmux"));
+    let mut cmd = std::process::Command::new(exe);
+    cmd.env_remove("TMUX")
+        .arg("-S")
+        .arg(&socket)
+        .args(["list-clients", "-F", TMUX_CLIENT_FORMAT]);
+    parse_tmux_clients(&run_bounded(cmd, TMUX_QUERY_TIMEOUT_MS)?, fg)
+}
+
 /// Read the whole terminal buffer — scrollback history *and* the active screen — as plain
 /// text, one grid line per output line, control cells collapsed to spaces and trailing
 /// pad-space trimmed. Feeds [`decorate_scrollback`], which finds the `ps` header itself, so
@@ -5727,40 +5917,14 @@ fn ps_describe(rows: &[(String, String)]) -> std::collections::HashMap<String, S
         return std::collections::HashMap::new();
     }
     let mut cmd = std::process::Command::new("whatis");
-    cmd.env("COLUMNS", WHATIS_COLUMNS)
-        .env("MANWIDTH", WHATIS_COLUMNS)
-        .arg("--")
-        .args(&names)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        // Unknown names go to stderr one line each ("foo: nothing appropriate."); that is
-        // the normal case, not a failure, so it is dropped rather than read.
-        .stderr(std::process::Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return std::collections::HashMap::new(); // no man-db on this system
-    };
-    let Some(mut out) = child.stdout.take() else {
-        let _ = child.kill();
-        return std::collections::HashMap::new();
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
-    });
-    let text = match rx.recv_timeout(std::time::Duration::from_millis(WHATIS_TIMEOUT_MS)) {
-        Ok(t) => {
-            let _ = child.wait();
-            t
-        }
-        Err(_) => {
-            let _ = child.kill();
-            return std::collections::HashMap::new();
-        }
-    };
-    parse_whatis(&text)
+    // Unknown names go to stderr one line each ("foo: nothing appropriate."); that is the
+    // normal case, not a failure, so `run_bounded` drops stderr rather than reading it.
+    cmd.env("COLUMNS", WHATIS_COLUMNS).env("MANWIDTH", WHATIS_COLUMNS).arg("--").args(&names);
+    // `None`: no man-db on this system, or a wedged mandb.
+    match run_bounded(cmd, WHATIS_TIMEOUT_MS) {
+        Some(text) => parse_whatis(&text),
+        None => std::collections::HashMap::new(),
+    }
 }
 
 /// Below this many columns the `DESC` column is dropped entirely (spec §5), the same
@@ -9968,14 +10132,33 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
         self.request_redraw();
     }
 
-    /// The session shell's current working directory (via `/proc/<pid>/cwd`), so a
-    /// preview's `ls`/`cat` reflect what the user sees.
+    /// The session shell's current working directory, so a preview's `ls`/`cat`, the `du`
+    /// scan and the `cd` picker reflect what the user sees. Under tmux that is the attached
+    /// pane's directory, not the tmux client's (see [`Self::cwd_for`]).
     fn session_cwd(&self) -> Option<String> {
+        let pane = self.tmux_pane();
+        self.cwd_for(pane.as_ref())
+    }
+
+    /// [`Self::session_cwd`] for a caller that already asked tmux: the pane's directory when
+    /// there is one, else `/proc/<pid>/cwd` of sampa's child — which, under tmux, is only
+    /// where tmux happened to be started.
+    fn cwd_for(&self, pane: Option<&TmuxPane>) -> Option<String> {
+        if let Some(p) = pane.filter(|p| !p.cwd.is_empty()) {
+            return Some(p.cwd.clone());
+        }
         let pid = self.pty.lock().ok()?.pid()?;
         std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()?
             .to_str()
             .map(str::to_string)
+    }
+
+    /// The tmux pane in front of the user, when tmux is the foreground program on this
+    /// session's pty (see [`tmux_pane_of`]). `None` — after two `/proc` reads — otherwise.
+    fn tmux_pane(&self) -> Option<TmuxPane> {
+        let pid = self.pty.lock().ok()?.pid()?;
+        tmux_pane_of(pid)
     }
 
     /// Schedule a debounced preview of the current line. After the debounce, only the
@@ -9991,7 +10174,10 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
             + 1;
         let gen_arc = std::sync::Arc::clone(&self.preview_gen);
         let proxy = self.proxy.clone();
-        let cwd = self.session_cwd();
+        // Asked once, here on the UI thread: it gives both the directory and where in the
+        // grid the pane's prompt is.
+        let pane = self.tmux_pane();
+        let cwd = self.cwd_for(pane.as_ref());
         let state = std::sync::Arc::clone(&self.state);
         let theme = self.theme;
         std::thread::spawn(move || {
@@ -10009,12 +10195,7 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
             let line = state
                 .lock()
                 .ok()
-                .and_then(|g| {
-                    (!g.term.mode().contains(TermMode::ALT_SCREEN)).then(|| {
-                        let snap = build_snapshot(&g.term, &theme, cursor_style_of(&g.term), true);
-                        command_at_prompt(&snap, g.cmd_start)
-                    })
-                })
+                .map(|g| prompt_command(&g.term, &theme, g.cmd_start, pane.as_ref()))
                 .unwrap_or_default();
             if line.is_empty() {
                 // Clears the panel back to idle (e.g. an empty prompt after Enter).
@@ -10035,17 +10216,13 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
     /// Synchronous — used by the man panel, which fires on a keypress when the grid is
     /// already current (no pending echo).
     fn grid_command_line(&self) -> String {
+        // Ask tmux before taking the grid lock: the query spawns a process, and the pty
+        // reader needs that lock to keep draining output meanwhile.
+        let pane = self.tmux_pane();
         let Ok(g) = self.state.lock() else {
             return String::new();
         };
-        if g.term.mode().contains(TermMode::ALT_SCREEN) {
-            return String::new();
-        }
-        // cursor_on=true so cursor_rc is populated; prefer the OSC 133 command-start.
-        let snap = build_snapshot(&g.term, &self.theme, cursor_style_of(&g.term), true);
-        let cmd_start = g.cmd_start;
-        drop(g);
-        command_at_prompt(&snap, cmd_start)
+        prompt_command(&g.term, &self.theme, g.cmd_start, pane.as_ref())
     }
 
     /// Accept a completed preview if it's still the newest and the panel is open.
@@ -15498,6 +15675,103 @@ mod tests {
         assert_eq!(strip_prompt("   just text  "), "just text");
         // Empty prompt (nothing typed) → empty command.
         assert_eq!(strip_prompt("❯ "), "");
+    }
+
+    // --- tmux (enhance views, man panel, preview under a multiplexer) ---
+
+    /// A 40×3 terminal on the alternate screen, drawn the way tmux draws a vertical split:
+    /// a left pane running `vim` behind a `❯` prompt, a border, and the right pane's `%`
+    /// prompt with `du` typed and the cursor after it.
+    fn tmux_split_term() -> Term<VoidListener> {
+        let mut parser: Processor = Processor::new();
+        let mut term = Term::new(TermConfig::default(), &TermSize::new(40, 3), VoidListener);
+        parser.advance(&mut term, "\x1b[?1049h❯ vim notes   │% du".as_bytes());
+        term
+    }
+
+    #[test]
+    fn prompt_command_reads_the_tmux_pane_from_its_left_edge() {
+        let term = tmux_split_term();
+        let pane = TmuxPane { cwd: "/repo".into(), left: 15, busy: false };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&pane)), "du");
+        // Read from column 0 the left pane's prompt wins the heuristic — the reason the
+        // pane offset is asked for at all.
+        let snap = build_snapshot(&term, &Theme::default(), CursorStyle::Block, true);
+        assert_eq!(command_from_grid(&snap), "vim notes   │% du");
+    }
+
+    #[test]
+    fn prompt_command_refuses_the_alt_screen_without_a_tmux_pane() {
+        let term = tmux_split_term();
+        // A real full-screen app (no tmux client in the foreground): no prompt to read.
+        assert_eq!(prompt_command(&term, &Theme::default(), None, None), "");
+        // vim inside the pane, or copy mode: the pane has no prompt either.
+        let busy = TmuxPane { cwd: "/repo".into(), left: 15, busy: true };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&busy)), "");
+        // A cursor left of the pane (stale offset) reads nothing rather than garbage.
+        let past = TmuxPane { cwd: "/repo".into(), left: 39, busy: false };
+        assert_eq!(prompt_command(&term, &Theme::default(), None, Some(&past)), "");
+    }
+
+    #[test]
+    fn prompt_command_without_tmux_is_unchanged() {
+        let mut parser: Processor = Processor::new();
+        let mut term = Term::new(TermConfig::default(), &TermSize::new(40, 3), VoidListener);
+        parser.advance(&mut term, "❯ du -sh".as_bytes());
+        assert_eq!(prompt_command(&term, &Theme::default(), None, None), "du -sh");
+    }
+
+    #[test]
+    fn parse_tmux_clients_picks_the_foreground_client() {
+        let out = "111\t0\t0\t0\t/home/a\n\
+                   222\t81\t0\t0\t/home/b/with\ttab\n\
+                   333\t0\t1\t0\t/x\n\
+                   444\t0\t0\t1\t/y\n";
+        assert_eq!(
+            parse_tmux_clients(out, 222),
+            Some(TmuxPane { cwd: "/home/b/with\ttab".into(), left: 81, busy: false })
+        );
+        assert!(parse_tmux_clients(out, 333).unwrap().busy, "alternate_on");
+        assert!(parse_tmux_clients(out, 444).unwrap().busy, "pane_in_mode");
+        assert_eq!(parse_tmux_clients(out, 999), None);
+        assert_eq!(parse_tmux_clients("garbage\n", 111), None);
+    }
+
+    #[test]
+    fn stat_tpgid_counts_fields_after_the_comm() {
+        // Shape observed for a real client; `comm` holds a space and a colon.
+        let s = "2027338 (tmux: client) S 2027336 2027338 2027338 34825 2027338 4194560 0";
+        assert_eq!(stat_tpgid(s), Some(2027338));
+        // A comm with a `)` in it must not shift the count.
+        assert_eq!(stat_tpgid("7 (a) b) S 1 7 7 34816 42 0"), Some(42));
+        // No controlling terminal: tpgid is -1.
+        assert_eq!(stat_tpgid("9 (kthreadd) S 0 0 0 0 -1 0"), None);
+        assert_eq!(stat_tpgid("nonsense"), None);
+    }
+
+    #[test]
+    fn tmux_socket_resolves_like_tmux() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = std::path::PathBuf::from;
+        assert_eq!(tmux_socket(&a(&["tmux"]), None, 1000), p("/tmp/tmux-1000/default"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-L", "w"]), None, 1000), p("/tmp/tmux-1000/w"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-Lw"]), None, 1000), p("/tmp/tmux-1000/w"));
+        // Clustered flags, and -f's argument skipped rather than read as an option.
+        assert_eq!(
+            tmux_socket(&a(&["tmux", "-f", "/dev/null", "-uL", "w", "attach"]), None, 7),
+            p("/tmp/tmux-7/w")
+        );
+        // -S wins over -L, in either order.
+        assert_eq!(tmux_socket(&a(&["tmux", "-S", "/s", "-L", "w"]), None, 1), p("/s"));
+        assert_eq!(tmux_socket(&a(&["tmux", "-L", "w", "-S/s"]), None, 1), p("/s"));
+        // $TMUX_TMPDIR, and an empty one falls back to /tmp.
+        assert_eq!(tmux_socket(&a(&["tmux"]), Some("/run/u"), 5), p("/run/u/tmux-5/default"));
+        assert_eq!(tmux_socket(&a(&["tmux"]), Some(""), 5), p("/tmp/tmux-5/default"));
+        // Options after the command belong to the command (`new -s x`), not to tmux.
+        assert_eq!(
+            tmux_socket(&a(&["tmux", "new", "-s", "x", "-L", "no"]), None, 5),
+            p("/tmp/tmux-5/default")
+        );
     }
 
     // --- ps enhancement 1a (spec-ps-native-1a.md) ---
