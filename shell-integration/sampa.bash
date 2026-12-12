@@ -122,11 +122,14 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]] && (( BASH_VERSINFO[0] >= 4 )); the
   __sampa_completion_pending=1
 fi
 
-# `help`: Sampa's how-to-use guide (shortcuts from your live config). With arguments it
-# stays bash's own builtin, so `help cd` works as before. `function` form so an existing
-# `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.
+# `help`: Sampa's how-to-use guide (shortcuts from your live config); `help credits`: the
+# third-party software Sampa is built on (bash has no `credits` builtin). With other
+# arguments it stays bash's own builtin, so `help cd` works as before. `function` form so
+# an existing `help` alias can't break the definition. SAMPA2_BIN is exported by Sampa itself.
 function help {
-  if (( $# )); then
+  if [[ $# -eq 1 && $1 == credits ]]; then
+    "${SAMPA2_BIN:-sampa2}" help credits
+  elif (( $# )); then
     builtin help "$@"
   else
     "${SAMPA2_BIN:-sampa2}" help
