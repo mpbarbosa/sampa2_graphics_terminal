@@ -14,8 +14,7 @@ have a completion keep it.
 
 **`help` says how to use the terminal.** `sampa2 help`, or `help` at the prompt with the shell
 integration on, prints a guide to every shortcut, view and setting, read from your own
-keybindings. The command shipped in 0.20.2 without a mention in its notes; this is its
-announcement.
+keybindings. It first shipped in 0.20.2.
 
 ### Features
 
