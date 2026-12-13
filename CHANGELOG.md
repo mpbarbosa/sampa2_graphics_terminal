@@ -5,6 +5,27 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.23.0] - 2026-12-13
+
+**`sampa2 help credits` names the software Sampa is built on.** A new help topic lists the
+open-source projects behind the terminal, each with its licence and home page.
+
+### Features
+
+- **A credits page.** `sampa2 help credits` (or `help credits` at the prompt, with the shell
+  integration on) lists the third-party projects Sampa uses, grouped by role: graphics and
+  text (wgpu, winit, glyphon, cosmic-text…), terminal emulation (alacritty_terminal, vte,
+  portable-pty), desktop integration (arboard, AccessKit, ureq) and the Rust foundations,
+  plus the ideas and services it draws on and the command-line tools its views read. The
+  guide's MORE section lists the new topic.
+- **Unknown help topics are reported.** `sampa2 help <topic>` with an unknown topic now exits
+  with status 2 and names the valid topics, where it used to show the guide.
+
+### Testing
+
+- A test fails when a crate in `[dependencies]` has no credit, so a new dependency can't go
+  uncredited. Mutation-tested: with the `ureq` entry removed, the test goes red.
+
 ## [0.22.0] - 2026-12-12
 
 **A new window points you at the help.** Sampa now opens with `sampa2 --help` and
