@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.24.0] - 2026-12-24
+
+**A new window shows which Sampa you're running.** The version now sits below the two help
+lines at the top of each new window.
+
+### Features
+
+- **The version in the startup hint.** Below `sampa2 --help` and `sampa2 help`, a new window
+  running your shell prints `sampa2 <version>`, worded as `sampa2 --version` prints it. New
+  tabs, split panes and windows started with `-e CMD` still open without the hint.
+
+### Testing
+
+- The hint's test now checks the version row, and that the first prompt starts at column 0
+  below the blank line that follows it.
+
 ## [0.23.0] - 2026-12-13
 
 **`sampa2 help credits` names the software Sampa is built on.** A new help topic lists the
