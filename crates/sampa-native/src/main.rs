@@ -3510,8 +3510,9 @@ fn shell_integration(shell: &str) -> Option<&'static str> {
 
 /// The lines a new window shows above its shell's first prompt: where to find the
 /// command-line options and the how-to-use guide (the same two commands the guide's MORE
-/// section ends with). Raw VT bytes for the grid, so lines end in `\r\n` — there is no
-/// tty to translate `\n` — and a blank line separates them from the prompt.
+/// section ends with), then the running version as `--version` prints it. Raw VT bytes
+/// for the grid, so lines end in `\r\n` — there is no tty to translate `\n` — and a blank
+/// line separates them from the prompt.
 fn startup_hint() -> String {
     let rows = [("sampa2 --help", "Command-line options"), ("sampa2 help", "How to use this terminal")];
     let w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
@@ -3519,7 +3520,7 @@ fn startup_hint() -> String {
     for (k, v) in rows {
         out.push_str(&format!("  {k:<w$}  {v}\r\n"));
     }
-    out.push_str("\r\n");
+    out.push_str(concat!("  sampa2 ", env!("CARGO_PKG_VERSION"), "\r\n\r\n"));
     out
 }
 
@@ -14776,8 +14777,9 @@ mod tests {
         assert!(g.contains("AI ((unbound),"));
     }
 
-    // The startup hint lands at the top of a fresh grid as two aligned rows, and leaves the
-    // cursor at column 0 after a blank line — where the shell's first prompt then prints.
+    // The startup hint lands at the top of a fresh grid as two aligned rows and the
+    // version, and leaves the cursor at column 0 after a blank line — where the shell's
+    // first prompt then prints.
     // Its `\r\n` matters: a bare `\n` in the grid moves down without returning to column 0.
     #[test]
     fn startup_hint_fills_the_top_rows_and_leaves_the_prompt_below() {
@@ -14788,9 +14790,10 @@ mod tests {
         };
         assert_eq!(row(0), "  sampa2 --help  Command-line options");
         assert_eq!(row(1), "  sampa2 help    How to use this terminal");
-        assert_eq!(row(2), "");
+        assert_eq!(row(2), format!("  sampa2 {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(row(3), "");
         let cur = g.term.renderable_content().cursor.point;
-        assert_eq!((cur.line, cur.column), (Line(3), Column(0)));
+        assert_eq!((cur.line, cur.column), (Line(4), Column(0)));
     }
 
     #[test]
