@@ -25,6 +25,7 @@ __sampa_precmd() {
   printf '\e]133;A\e\\'
   __sampa_preexec_armed=1
   [[ -n $__sampa_completion_pending ]] && __sampa_register_completion
+  [[ -n $__sampa_link_ls_pending ]] && __sampa_link_ls
   return 0
 }
 
@@ -120,6 +121,26 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]] && (( BASH_VERSINFO[0] >= 4 )); the
     complete -D -F __sampa_complete_default -o bashdefault -o default
   }
   __sampa_completion_pending=1
+fi
+
+# --- Folder badges -----------------------------------------------------------------
+# Sampa puts a dot after the git and Claude Code folders `ls` lists. It learns each name's
+# path from the links `ls --hyperlink` attaches, so add that to `ls`: on top of a plain `ls`
+# alias of yours, never over a function, another program or a --hyperlink choice you made.
+# `=auto` keeps pipes and redirections free of links.
+#   SAMPA_FOLDER_BADGES=0  leave `ls` alone (set it before this file is sourced)
+if [[ "${SAMPA_FOLDER_BADGES:-1}" != 0 ]]; then
+  # At the first prompt, once ~/.bashrc has set its aliases.
+  __sampa_link_ls() {
+    unset __sampa_link_ls_pending
+    declare -F ls >/dev/null && return 0
+    local cur=${BASH_ALIASES[ls]:-ls}
+    [[ $cur == ls || $cur == "ls "* ]] || return 0
+    [[ $cur == *[\;\|\&\<\>\#]* || $cur == *--hyperlink* ]] && return 0
+    command ls --hyperlink=auto -d / &>/dev/null || return 0   # BSD, busybox
+    alias ls="$cur --hyperlink=auto"
+  }
+  __sampa_link_ls_pending=1
 fi
 
 # `help`: Sampa's how-to-use guide (shortcuts from your live config); `help credits`: the

@@ -40,6 +40,10 @@ run, never on its own.
 - **Option completion for every command:** with the [shell integration](#shell-integration-optional)
   on, `Tab` after `-` on a command your shell has no completion for offers the options its
   man page documents, with their descriptions ([spec](docs/spec-option-completion.md)).
+- **Folder badges in `ls`:** with the shell integration on, a dot after each folder name marks
+  git repositories (small, dim), git + Claude Code projects (larger, coloured) and Claude-only
+  folders (a ring). `folder_badges = false` at the top of the config turns it off
+  ([spec](docs/spec-folder-badges.md)).
 - **Also:** command palette (`Ctrl+Shift+P`), live man-page panel (`Ctrl+Shift+M`, which
   shows a **`gh`, `cargo`, `npm`, `docker`, `kubectl`, `helm`, or `aws` command cheat-sheet** when
   the typed command is `gh`/`cargo`/`npm`/`docker`/`kubectl`/`helm`/`aws`),
@@ -131,6 +135,10 @@ export SAMPA_COMPLETE_HELP=1      # no man page? also read `<command> --help` (r
 ```
 
 See [docs/spec-option-completion.md](docs/spec-option-completion.md).
+
+It also adds `--hyperlink=auto` to `ls`, on top of a plain `ls` alias of yours, which is how the
+folder badges learn each name's path. `export SAMPA_FOLDER_BADGES=0` before the integration
+line leaves `ls` alone. See [docs/spec-folder-badges.md](docs/spec-folder-badges.md).
 
 ## Docs
 
