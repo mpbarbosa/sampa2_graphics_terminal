@@ -91,6 +91,26 @@ if [[ "${SAMPA_COMPLETE_OPTIONS:-1}" != 0 ]]; then
   add-zsh-hook precmd __sampa_register_completion
 fi
 
+# --- Folder badges -----------------------------------------------------------------
+# Sampa puts a dot after the git and Claude Code folders `ls` lists. It learns each name's
+# path from the links `ls --hyperlink` attaches, so add that to `ls`: on top of a plain `ls`
+# alias of yours, never over a function, another program or a --hyperlink choice you made.
+# `=auto` keeps pipes and redirections free of links.
+#   SAMPA_FOLDER_BADGES=0  leave `ls` alone (set it before this file is sourced)
+if [[ "${SAMPA_FOLDER_BADGES:-1}" != 0 ]]; then
+  # At the first prompt, once ~/.zshrc has set its aliases.
+  __sampa_link_ls() {
+    add-zsh-hook -d precmd __sampa_link_ls
+    (( ${+functions[ls]} )) && return 0
+    local cur=${aliases[ls]:-ls}
+    [[ $cur == ls || $cur == "ls "* ]] || return 0
+    [[ $cur == *[\;\|\&\<\>\#]* || $cur == *--hyperlink* ]] && return 0
+    command ls --hyperlink=auto -d / &>/dev/null || return 0   # BSD, busybox
+    alias ls="$cur --hyperlink=auto"
+  }
+  add-zsh-hook precmd __sampa_link_ls
+fi
+
 # `help`: Sampa's how-to-use guide (shortcuts from your live config); `help credits`: the
 # third-party software Sampa is built on. zsh has no `help` builtin, so any other
 # `help <topic>` falls back to its man page. `function` form so an existing `help` alias

@@ -21,6 +21,7 @@
 
 mod complete_options;
 mod credits;
+mod folder_badges;
 mod smoke;
 
 use std::collections::HashMap;
@@ -42,6 +43,7 @@ use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use anyhow::Result;
+use folder_badges::{badge_offset, is_file_uri, Badge, FolderBadges};
 use bytemuck::{Pod, Zeroable};
 use glyphon::cosmic_text::Align;
 use glyphon::{
@@ -245,6 +247,9 @@ const ANSI16: [[u8; 3]; 16] = [
     [0x72, 0x9f, 0xcf], [0xad, 0x7f, 0xa8], [0x34, 0xe2, 0xe2], [0xee, 0xee, 0xec],
 ];
 
+/// Fallback for [`Theme::badge`].
+const BADGE: [u8; 3] = [0xc4, 0xa0, 0x00];
+
 /// Render-time theme colors from config (the palette itself is loaded into the VT
 /// color table so `resolve` reads it; these are the render defaults).
 #[derive(Clone, Copy)]
@@ -253,11 +258,12 @@ struct Theme {
     bg: [u8; 3],
     selection: [u8; 3],
     cursor: [u8; 3],
+    badge: [u8; 3], // Claude folders' badge: the theme's yellow, to stand apart from blue names
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme { fg: DEFAULT_FG, bg: DEFAULT_BG, selection: SELECTION_BG, cursor: DEFAULT_FG }
+        Theme { fg: DEFAULT_FG, bg: DEFAULT_BG, selection: SELECTION_BG, cursor: DEFAULT_FG, badge: BADGE }
     }
 }
 
@@ -268,6 +274,7 @@ fn theme_from(c: &sampa_config::Colors) -> Theme {
         bg: parse_hex(&c.background).unwrap_or(DEFAULT_BG),
         selection: parse_hex(&c.selection).unwrap_or(SELECTION_BG),
         cursor: parse_hex(&c.cursor).unwrap_or(DEFAULT_FG),
+        badge: parse_hex(&c.yellow).unwrap_or(BADGE),
     }
 }
 
@@ -382,11 +389,28 @@ fn parse_opacity(text: &str) -> Option<f32> {
     })
 }
 
-/// Remove native-only keys (currently `opacity`) so the file passes the strict
+/// Parse the native-only top-level `folder_badges = true | false` key
+/// (docs/spec-folder-badges.md). `None` if absent/malformed.
+fn parse_folder_badges(text: &str) -> Option<bool> {
+    text.lines().find_map(|l| {
+        let (key, value) = l.split('#').next()?.split_once('=')?;
+        (key.trim() == "folder_badges").then(|| value.trim().parse().ok())?
+    })
+}
+
+/// Whether to badge git/Claude folders in `ls` output: on unless the config says otherwise.
+fn load_folder_badges() -> bool {
+    config_text().and_then(|t| parse_folder_badges(&t)).unwrap_or(true)
+}
+
+/// Remove native-only keys (`opacity`, `folder_badges`) so the file passes the strict
 /// `sampa-config` parse (both `Config` and its sections `deny_unknown_fields`).
 fn strip_native_keys(text: &str) -> String {
     text.lines()
-        .filter(|l| !l.split('#').next().unwrap_or("").trim_start().starts_with("opacity"))
+        .filter(|l| {
+            let l = l.split('#').next().unwrap_or("").trim_start();
+            !["opacity", "folder_badges"].iter().any(|k| l.starts_with(k))
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -463,7 +487,7 @@ struct CellVis {
     underline: UnderlineKind,
     underline_color: Option<[u8; 3]>, // SGR 58; None → draw in `fg`
     strike: bool,
-    hyperlink: bool,
+    hyperlink: bool, // an OSC 8 link, bar `file:` ones (never openable, so not drawn as links)
     spacer: bool, // WIDE_CHAR_SPACER: the reserved right half of a wide char (no glyph of its own)
 }
 
@@ -477,6 +501,7 @@ struct Snapshot {
     cursor_rc: Option<(usize, usize)>, // (row, col) of the cursor for ANY style (IME preedit anchor)
     cursor_style: CursorStyle, // effective shape (DECSCUSR-or-config) — how the renderer draws it
     history: usize, // scrollback depth now — pairs with each image's base_history
+    badges: Vec<(usize, usize, Badge)>, // (row, col) of each folder badge; see `folder_badges`
 }
 
 impl Snapshot {
@@ -3684,6 +3709,11 @@ fn main() -> Result<()> {
         });
     }
 
+    let badge_proxy = proxy.clone();
+    let badges = FolderBadges::new(move || {
+        let _ = badge_proxy.send_event(UserEvent::Redraw);
+    });
+
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         sessions,
@@ -3779,6 +3809,8 @@ fn main() -> Result<()> {
         ps_detail: None,
         ps_filter: String::new(),
         ps_filter_editing: false,
+        badges_on: load_folder_badges(),
+        badges,
         ps_inplace: false,
         cd_on: false,
         cd_root: String::new(),
@@ -4313,6 +4345,8 @@ struct App {
     ps_detail: Option<(u32, PsDetail)>, // enrich for the selected row's pid (cached)
     ps_filter: String,       // incremental filter on command/user (spec §6); empty = off
     ps_filter_editing: bool, // true while `/` is capturing keystrokes into ps_filter
+    badges_on: bool,         // badge git/Claude folders in `ls` output (`folder_badges` key)
+    badges: FolderBadges,
     ps_inplace: bool,        // in-place ps colouring of scrollback (spec §6 in-place render)
     // cd directory tree picker (spec-cd-tree-picker.md), overloaded on the ps chord.
     cd_on: bool,
@@ -5301,6 +5335,13 @@ fn usage_guide(keys: &Keybindings, config: Option<(&std::path::Path, bool)>, bol
          eval \"$(sampa2 --shell-integration bash)\"   # ~/.bashrc\n  \
          It also defines `help` in the shell to print this guide (in bash,\n  \
          `help <builtin>` still shows bash's own help).\n\n",
+    );
+
+    let _ = writeln!(out, "{}", head("FOLDER BADGES (with the shell integration)"));
+    out.push_str(
+        "  ls marks project folders with a dot after the name: small and dim for git,\n  \
+         large and coloured for git + Claude Code, a ring for Claude Code alone.\n  \
+         Turn it off with folder_badges = false at the top of the config.\n\n",
     );
 
     let _ = writeln!(out, "{}", head("CONFIGURATION"));
@@ -10579,6 +10620,7 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
         self.font_family = primary_family(&cfg.font.family);
         self.cursor_style = cfg.cursor.style;
         self.blink = cfg.cursor.blink;
+        self.badges_on = load_folder_badges();
         if !self.blink {
             self.cursor_on = true;
         }
@@ -10643,11 +10685,17 @@ Analyze it and list the visual/UX issues you find, each with a specific fix.",
         let mut pane_snaps: Vec<Snapshot> = Vec::with_capacity(panes.len());
         for (pi, &si) in panes.iter().enumerate() {
             let focused = pi == focus;
-            let built = self
-                .sessions
-                .get(si)
-                .and_then(|s| s.state.lock().ok().map(|g| build_snapshot(&g.term, &self.theme, cursor_style_of(&g.term), self.cursor_on && focused)));
-            let Some(mut s) = built else { continue };
+            let built = self.sessions.get(si).and_then(|s| {
+                s.state.lock().ok().map(|g| {
+                    let snap = build_snapshot(&g.term, &self.theme, cursor_style_of(&g.term), self.cursor_on && focused);
+                    (snap, if self.badges_on { file_links(&g.term) } else { Vec::new() })
+                })
+            });
+            let Some((mut s, links)) = built else { continue };
+            s.badges = links
+                .into_iter()
+                .filter_map(|(r, c, uri)| self.badges.lookup(&uri).map(|b| (r, c, b)))
+                .collect();
             if focused {
                 self.apply_ps_inplace(&mut s);
                 self.apply_search_highlight(&mut s);
@@ -11570,7 +11618,37 @@ fn build_snapshot<L: EventListener>(
             ));
         }
     }
-    Snapshot { cols, rows, offset, cells, cursor: cursor_cell, cursor_rc, cursor_style, history: grid.history_size() }
+    Snapshot { cols, rows, offset, cells, cursor: cursor_cell, cursor_rc, cursor_style, history: grid.history_size(), badges: Vec::new() }
+}
+
+/// The `file:` links on screen, as `(row, badge column, uri)`: one per name `ls --hyperlink`
+/// printed that has a blank cell after it to put a badge in.
+fn file_links<L: EventListener>(term: &Term<L>) -> Vec<(usize, usize, String)> {
+    let grid = term.grid();
+    let (cols, offset) = (grid.columns(), grid.display_offset() as i32);
+    let mut out = Vec::new();
+    for r in 0..grid.screen_lines() {
+        let row = &grid[Line(r as i32 - offset)];
+        let mut c = 0;
+        while c < cols {
+            let Some(link) = row[Column(c)].hyperlink().filter(|h| is_file_uri(h.uri())) else {
+                c += 1;
+                continue;
+            };
+            while c < cols && row[Column(c)].hyperlink().is_some_and(|h| h.uri() == link.uri()) {
+                c += 1;
+            }
+            // An erased cell can hold `\0`; it is as blank as a space.
+            let after = (c..cols).map(|i| match row[Column(i)].c {
+                '\0' | '\t' => ' ',
+                ch => ch,
+            });
+            if let Some(off) = badge_offset(after) {
+                out.push((r, c + off, link.uri().to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// AccessKit node ids: a `Window` root containing one `Terminal` node whose value is
@@ -11716,7 +11794,7 @@ fn cell_vis(
         underline,
         underline_color,
         strike: flags.contains(Flags::STRIKEOUT),
-        hyperlink: cell.hyperlink().is_some(),
+        hyperlink: cell.hyperlink().is_some_and(|h| !is_file_uri(h.uri())),
         spacer: flags.contains(Flags::WIDE_CHAR_SPACER),
     }
 }
@@ -11867,6 +11945,20 @@ struct ArcInstance {
     radii: [f32; 2],  // r0, r1
     angles: [f32; 2], // a0, a1 — radians clockwise from 12 o'clock, a0 <= a1
     _pad: [f32; 2],
+}
+
+/// A folder badge's `ArcInstance` radii and colour: a small dim dot for git, a larger accent
+/// dot for git + Claude, an accent ring for Claude alone. They differ in size and fill, not
+/// only in colour. The radii allow for the half-seam `ARC_SHADER` takes off each edge.
+fn badge_shape(badge: Badge, cell_w: f32, theme: &Theme) -> ([f32; 2], [u8; 3]) {
+    const SEAM: f32 = 0.75;
+    let dot = |r: f32| [-2.0, r + SEAM]; // an inner edge below 0 leaves no hole in the middle
+    let big = (cell_w * 0.36).max(2.5);
+    match badge {
+        Badge::Git => (dot((cell_w * 0.22).max(1.5)), blend(theme.bg, theme.fg, 0.55)),
+        Badge::GitClaude => (dot(big), theme.badge),
+        Badge::Claude => ([big - (big * 0.4).max(1.2) - SEAM, big + SEAM], theme.badge),
+    }
 }
 
 /// Annulus-sector pass: the vertex stage expands each instance's bounding quad (as
@@ -13097,6 +13189,34 @@ impl Renderer {
                 color: self.color4(blend(self.theme.bg, self.theme.fg, 0.16)),
             });
             deco_quads.push(QuadInstance { rect: [bx, by, 2.0, bh], color: self.color4(accent) });
+        }
+        // Folder badges: a dot after each git / Claude folder `ls` listed. In the arc pass, so
+        // hidden here wherever something covers the grid text.
+        if du.is_none() {
+            for pane in panes {
+                let (vp_y, clip_top, clip_bot) = pane_band(pane.y, pane.h, grid_top, grid_bottom);
+                for &(r, c, badge) in &pane.snap.badges {
+                    let x = pane.x + PAD + c as f32 * self.cell_w;
+                    let y = vp_y + r as f32 * self.line_h;
+                    let under_toast = toast_box.is_some_and(|[bx, by, bw, bh]| {
+                        x + self.cell_w > bx && x < bx + bw && y + self.line_h > by && y < by + bh
+                    });
+                    if y < clip_top - 0.5 || y + self.line_h > clip_bot + 0.5 || hits_card(x, y) || under_toast {
+                        continue;
+                    }
+                    let center = [x + self.cell_w * 0.5, y + self.line_h * 0.5];
+                    let (radii, rgb) = badge_shape(badge, self.cell_w, &self.theme);
+                    let r1 = radii[1] + 1.0;
+                    arc_quads.push(ArcInstance {
+                        rect: [center[0] - r1, center[1] - r1, 2.0 * r1, 2.0 * r1],
+                        color: self.color4(rgb),
+                        center,
+                        radii,
+                        angles: [0.0, std::f32::consts::TAU],
+                        _pad: [0.0, 0.0],
+                    });
+                }
+            }
         }
         // Visual bell: a bright border frame over everything (drawn in the deco pass).
         if bell {
@@ -14884,6 +15004,18 @@ mod tests {
     }
 
     #[test]
+    fn folder_badges_key_parsed_and_stripped() {
+        assert_eq!(parse_folder_badges("folder_badges = false # off\n[font]\n"), Some(false));
+        assert_eq!(parse_folder_badges("  folder_badges=true"), Some(true));
+        for other in ["", "# folder_badges = false", "folder_badges = maybe", "folder_badges_x = false"] {
+            assert_eq!(parse_folder_badges(other), None, "{other:?}");
+        }
+        let cfg = "opacity = 0.8\nfolder_badges = false\n[font]\nsize = 12.0\n";
+        assert!(sampa_config::Config::from_toml(&strip_native_keys(cfg)).is_ok());
+        assert!(sampa_config::Config::from_toml("folder_badges = false\n").is_err());
+    }
+
+    #[test]
     fn preedit_caret_position() {
         // Byte range start → char count before it (ASCII: byte == char).
         assert_eq!(preedit_caret_cells("hello", Some((3, 3))), 3);
@@ -15223,6 +15355,37 @@ mod tests {
         let colors = term.renderable_content().colors;
         let cell = cell_vis(&term.grid()[Line(0)][Column(0)], colors, false, false, SELECTION_BG);
         assert!(cell.hyperlink, "cell should carry an OSC-8 hyperlink");
+    }
+
+    #[test]
+    fn file_links_are_found_but_not_drawn_as_links() {
+        let (mut term, _r, _a) = proxy_term(20, 3);
+        let mut parser: Processor = Processor::new();
+        let link = |name: &str| format!("\x1b]8;;file://box/{name}\x1b\\{name}\x1b]8;;\x1b\\");
+        // Two columns (the second with an -F slash), a web link, and a name that fills the row.
+        let full = "z".repeat(20);
+        let out = format!(
+            "{}  {}/\r\n\x1b]8;;https://e.com\x1b\\web\x1b]8;;\x1b\\\r\n{}",
+            link("aa"), link("bbb"), link(&full)
+        );
+        parser.advance(&mut term, out.as_bytes());
+        assert_eq!(
+            file_links(&term),
+            vec![(0, 2, "file://box/aa".to_string()), (0, 8, "file://box/bbb".to_string())]
+        );
+        let snap = build_snapshot(&term, &Theme::default(), CursorStyle::Block, false);
+        assert!(!snap.cell(0, 0).hyperlink, "a file link must not be underlined");
+        assert!(snap.cell(1, 0).hyperlink, "a web link still is");
+    }
+
+    #[test]
+    fn badge_shapes_differ_without_colour() {
+        let shape = |b| badge_shape(b, 8.0, &Theme::default()).0;
+        let (git, both, claude) = (shape(Badge::Git), shape(Badge::GitClaude), shape(Badge::Claude));
+        assert!(git[1] < both[1], "git + Claude is the larger dot");
+        assert!(git[0] < 0.0 && both[0] < 0.0, "dots are filled");
+        assert!(claude[0] > 0.0 && claude[0] < claude[1], "Claude alone is a ring");
+        assert!(both[1] <= 4.0, "a badge stays inside its cell");
     }
 
     #[test]
@@ -16541,6 +16704,57 @@ zsh (1)              - the Z shell
         }
         // The terminal tells its shell where this binary is.
         assert!(shell_env().iter().any(|(k, v)| k == "SAMPA2_BIN" && !v.is_empty()));
+    }
+
+    /// Run the integration in a real shell, with `rc` before it, and return the `ls` alias
+    /// after the first prompt. `None` when the shell isn't installed.
+    fn ls_alias_after(shell: &str, rc: &str) -> Option<String> {
+        let first_prompt = match shell {
+            "zsh" => "for f in $precmd_functions; do $f; done",
+            _ => "eval \"$PROMPT_COMMAND\"",
+        };
+        // `eval` per part: an alias takes effect only in what is parsed after it.
+        let script = format!(
+            "{rc}\neval \"$SNIPPET\"\n{first_prompt}\n{first_prompt}\necho\necho \"ALIAS:$(alias ls 2>/dev/null)\""
+        );
+        let args: &[&str] = if shell == "zsh" { &["-f", "-i", "-c"] } else { &["--norc", "-i", "-c"] };
+        let out = std::process::Command::new(shell)
+            .args(args)
+            .arg(&script)
+            .env("TERM_PROGRAM", "sampa-terminal")
+            .env("SNIPPET", shell_integration(shell).unwrap())
+            .env_remove("SAMPA_FOLDER_BADGES")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.rsplit("ALIAS:").next()?.trim();
+        Some(line.trim_start_matches("alias ").trim_start_matches("ls=").trim_matches('\'').to_string())
+    }
+
+    #[test]
+    fn shell_integration_links_ls_without_replacing_the_users_own() {
+        // Needs an `ls` that knows --hyperlink (GNU, uutils).
+        let ls = std::process::Command::new("ls").args(["--hyperlink=auto", "-d", "/"]).output();
+        if !ls.is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        for shell in ["zsh", "bash"] {
+            let Some(plain) = ls_alias_after(shell, "") else { continue };
+            assert_eq!(plain, "ls --hyperlink=auto", "{shell}: no alias yet");
+            for (rc, want) in [
+                // Extended, once, however many prompts follow.
+                ("alias ls='ls --color=auto'", "ls --color=auto --hyperlink=auto"),
+                // Left alone: another program, a pipeline, an explicit choice, the opt-out.
+                ("alias ls='eza --icons'", "eza --icons"),
+                ("alias ls='ls | cat'", "ls | cat"),
+                ("alias ls='ls --hyperlink=never'", "ls --hyperlink=never"),
+                ("function ls { command ls -F; }", ""),
+                ("SAMPA_FOLDER_BADGES=0", ""),
+            ] {
+                assert_eq!(ls_alias_after(shell, rc).unwrap(), want, "{shell}: {rc}");
+            }
+        }
     }
 
     #[test]
