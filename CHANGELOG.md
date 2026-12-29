@@ -5,6 +5,27 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are derived from
 [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.25.0] - 2026-12-28
+
+**`ls` now shows which folders are git repositories and Claude Code projects.** Inside Sampa,
+a dot after a folder's name marks what it holds, so projects stand out in a crowded directory.
+
+### Features
+
+- **Folder badges in `ls`.** A small dim dot marks a git repository, a larger one in the theme's
+  yellow marks git + Claude Code, and a ring marks Claude Code alone. They need the shell
+  integration, which now adds `--hyperlink=auto` to a plain `ls` or your own `ls` alias. Badges
+  are drawn over the text, so copying `ls` output is unchanged.
+- **Two switches.** `folder_badges = false` at the top of the config turns badges off without a
+  restart; `SAMPA_FOLDER_BADGES=0`, set before the integration line, leaves `ls` alone. Inside
+  tmux, links need `set -as terminal-features ',*:hyperlinks'`.
+- **`file:` links are no longer underlined.** Sampa never opened them, only `http` and `https`.
+
+### Testing
+
+- New tests cover link parsing, marker detection, badge placement and the config key, and run
+  the `ls` alias change in real zsh and bash.
+
 ## [0.24.0] - 2026-12-24
 
 **A new window shows which Sampa you're running.** The version now sits below the two help
